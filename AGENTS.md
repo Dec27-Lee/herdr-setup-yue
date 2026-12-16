@@ -87,7 +87,7 @@ Windows 下把 `~` 换成 `$env:USERPROFILE`。仓库根目录也提供 `verify.
 
 1. 改 `mods/` 或 `layouts/` 后执行 `npm run validate`，再在本机跑 `verify.ps1` / `verify.sh`。
 2. 更新 `CHANGELOG.md` 和 `manifest.json` 的版本号。
-3. 打 tag（`vX.Y.Z`）并推送；如需安装包，在 GitHub Release 附上 zip。
+3. 打 tag（`vX.Y.Z`）并推送。
 4. 提交前确认没有把本机路径、用户名、壁纸或运行时状态带进仓库。
 
 ## 7. 许可

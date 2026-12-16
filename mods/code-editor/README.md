@@ -1,4 +1,4 @@
-# Herdr 代码编辑器侧栏 mod —— 安装包
+# Herdr 代码编辑器侧栏 mod —— 使用说明
 
 版本锚点：Herdr App 0.1.21 / herdr-core 0.1.23（Windows 11 验证）。
 配套文档：`docs/install-guide.md` §6.6。

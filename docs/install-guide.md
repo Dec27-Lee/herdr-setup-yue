@@ -828,7 +828,7 @@ const name = p.name || p.title
 
 ### 6.6 代码编辑器侧栏（code-editor mod + tabs-plus 按钮）
 
-> 在 Herdr App `0.1.21` / herdr-core `0.1.23` 上开发并验证。源码在本仓库 `mods/` 下；如需打包版，可自行压缩或使用 GitHub Releases（若已发布）。
+> 在 Herdr App `0.1.21` / herdr-core `0.1.23` 上开发并验证。源码在本仓库 `mods/` 下。
 
 **效果**：窗口右侧常驻一个「文件树 + 多页签编辑器」侧栏，终端里 `Ctrl+点击 path:line` 直达对应行；编辑器支持 `Ctrl+S` 条件保存（磁盘变化时进冲突态）、快速打开文件、git 状态标记；页签右键有完整菜单（关闭系列、复制路径、资源管理器显示、树中定位），Markdown 自动换行并可在源码/预览间切换；每个工作区（space）的树/页签/草稿独立缓存，切换秒恢复。
 
@@ -844,7 +844,7 @@ const name = p.name || p.title
 
 **安装步骤**：
 
-1. 把本仓库的 `mods/code-editor/`、`mods/ce-tab-menu/`、`mods/tabs-plus/` 三个文件夹复制到 `~/.config/herdr-app/mods/`（或使用打包版 `herdr-code-editor-mod.zip`，若已发布）：
+1. 把本仓库的 `mods/code-editor/`、`mods/ce-tab-menu/`、`mods/tabs-plus/` 三个文件夹复制到 `~/.config/herdr-app/mods/`：
    - `code-editor/` 必须有：`mod.json`、`main.js`、`io.js`、`pure.js`、`tree.js`、`tabs.js`、`editorpane.js`、`mdpreview.js`、`link.js`（`tests/` 可选）。
    - `ce-tab-menu/` 只有 `mod.json`、`main.js`；缺了它页签右键无反应，其它功能不受影响。
    - `gpui-kit.d.ts`、`jsconfig.json` 是 Herdr 启动时给每个 mod 自动生成的，不需要复制（复制了也会被重写）。
