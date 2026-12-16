@@ -1,6 +1,6 @@
 {
   "name": "herdr-setup-yue",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "type": "module",
   "description": "Yue's personal Herdr setup: layouts, mods, themes and AI-readable docs.",
