@@ -152,7 +152,11 @@ const keys = readJson(join(appHome, 'keys.json'), 'keys.json');
 if (keys) {
   const fragment = {};
   if (keys.global?.['alt-e']) fragment.global = { 'alt-e': keys.global['alt-e'] };
-  if (keys.terminal?.['ctrl-c']) fragment.terminal = { 'ctrl-c': keys.terminal['ctrl-c'] };
+  const terminal = {};
+  for (const key of ['ctrl-c', 'ctrl-v', 'alt-v']) {
+    if (keys.terminal?.[key]) terminal[key] = keys.terminal[key];
+  }
+  if (Object.keys(terminal).length > 0) fragment.terminal = terminal;
   addText(join(repo, 'fragments', 'keys-fragment.json'), `${JSON.stringify(fragment, null, 2)}\n`);
 }
 

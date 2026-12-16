@@ -47,6 +47,8 @@
 | --- | --- |
 | `global.alt-e` | `layout.toggle`，`id: panel` |
 | `terminal.ctrl-c` | `terminal.copy`（有选区复制，无选区中断） |
+| `terminal.ctrl-v` | `terminal.paste_image`（跨机粘贴图片：复制到目标机并粘贴路径） |
+| `terminal.alt-v` | `terminal.paste_image`（同 Ctrl+V；避免 Claude Code 读被控端剪贴板导致「没有图片」） |
 
 其余按键（`alt-1..9`、`alt-h/j/k/l`、`ctrl-shift-*` 等）是 Herdr 的默认绑定，不随仓库片段发布。
 

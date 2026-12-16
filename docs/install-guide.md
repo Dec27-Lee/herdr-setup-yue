@@ -827,6 +827,30 @@ const name = p.name || p.title
 
 **验证**：拖选一段文字 → `Ctrl+C` → 粘到别处；不选任何东西 → `Ctrl+C` → 终端出现 `^C` 并中断当前命令。
 
+#### 6.5.7 跨机粘贴图片（远程终端用 Ctrl+V / Alt+V）
+
+**效果**：Herdr 能把发起端电脑的图片送进目标端电脑的终端。实测（Letme 截图 → 在 Letme 的 Herdr 里对 yue 的终端按 `Ctrl+V`）：图片文件落到 yue 的 `%LOCALAPPDATA%\herdr-core\default\files\<终端>\herdr-paste-<时间戳>.png`，终端里粘贴的是这个路径，Claude Code 会把路径当图片附件读取。
+
+**配置**：`keys.json` 的 `terminal` 段：
+
+```json
+"ctrl-v": "terminal.paste_image",
+"alt-v": "terminal.paste_image"
+```
+
+`terminal.paste_image` 的语义（Herdr 0.1.21）：目标是另一台机器的终端时，把剪贴板图片复制过去并粘贴其路径；Windows 上剪贴板里是文本时粘贴文本；其余情况把按键交回程序，由程序自己读剪贴板。
+
+**为什么不直接用程序自己的快捷键**：Claude Code 的 `Alt+V` 是程序快捷键，它读的是**终端所在机器（被控端）的系统剪贴板**。截图在发起端，图片并没有进入被控端的系统剪贴板（实测被控端剪贴板始终只有文本），所以提示「没有图片可以粘贴」。把 `Alt+V` 也绑到 `terminal.paste_image` 后，Herdr 先接手做跨机传输，效果与 `Ctrl+V` 一致。
+
+**注意**：
+
+- 被控端剪贴板里不会有图片，图片只以文件形式落在 `herdr-core\default\files\`；这是设计，不是失败。
+- 微信输入法的跨设备图片是「按需注入」：标准粘贴时临时提供，不常驻被控端剪贴板，因此同样需要走 Herdr 的粘贴命令。
+- Windows 上剪贴板是纯文本时，绑定的按键会粘贴文本，而不是交给程序。
+- 不想改 `Alt+V` 时删掉那一行即可；`Ctrl+V` 单独绑定也能完成跨机粘贴。
+
+**验证**：发起端截图 → 对远端终端按 `Ctrl+V`（或 `Alt+V`）→ 终端出现图片路径、Claude Code 显示图片附件；被控端 `files\` 目录下出现新 png。
+
 ### 6.6 代码编辑器侧栏（code-editor mod + tabs-plus 按钮）
 
 > 在 Herdr App `0.1.21` / herdr-core `0.1.23` 上开发并验证。源码在本仓库 `mods/` 下。
@@ -977,6 +1001,7 @@ tailscale ping <IP>
 | 手机提示 **Couldn't reach this machine** | 不在同一网络；Tailscale 没开；sshd 没跑；防火墙；IP/端口填错 | 先在同网络下用局域网 IP 试；确认 `Get-Service sshd` 为 Running、22 端口在监听；确认手机 Tailscale 已连接；用 `tailscale ping` 验证 |
 | 手机提示 **This phone needs a key** | 手机公钥没写入，或写错文件 | Windows 管理员组必须写 `C:\ProgramData\ssh\administrators_authorized_keys`；普通用户写 `%USERPROFILE%\.ssh\authorized_keys`；检查 ACL；`Restart-Service sshd` |
 | **Permission denied (publickey)** | 用户名错；key 未生效；`PubkeyAuthentication no`；Windows 管理员组文件 ACL 太宽 | 用 `ssh -v` 看尝试了哪个文件；检查 `sshd -T`；把 ACL 收紧到只有 SYSTEM/Administrators |
+| 远程终端里 Alt+V 提示没有图片 | 程序快捷键读的是被控端剪贴板，截图不在那里 | 把 `alt-v` 绑到 `terminal.paste_image`（或直接用 `Ctrl+V`）；Herdr 会把图片复制到目标机并粘贴路径，见 §6.5.7 |
 | 连接成功但看不到 agents | 桌面 App 没开/core 没跑；Claude Code 版本低于 2.1.295；用的是 TUI 会话 | 打开桌面 App；升级 Claude Code；TUI 会话不会出现在手机 |
 | 手机一直 **Connecting** | 网络切换；Tailscale 重连；App 状态卡住 | 杀掉 App 重开；切 Wi-Fi/流量；确认 `tailscale status`；仍不行看 issue #6168 |
 | 中文乱码 | 旧版本编码问题 | 升级 Herdr；确认终端/文件使用 UTF-8 |
