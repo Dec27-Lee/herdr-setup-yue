@@ -57,7 +57,7 @@ Vercel 风格深色皮肤。关键颜色：背景 `#111111`、前景 `#ededed`�
 
 本仓库 `fragments/settings-fragment.json` 包含外观相关字段（`zoom`、`font_size`、`font_ligatures`、`terminal_line_height`、`terminal_cell_width`、`terminal_scroll_speed`、`minimum_contrast`、`appearance`）。合并到自己的 `settings.json`，不要整份覆盖已有的 `sounds`、`core`、`worktrees` 等。
 
-字体族未显式设置：终端用 Herdr 自带 JetBrains Mono、界面用 Geist（字号 14 显式写在 `font_size`；本机另有 `copy_on_select: false`，属操作习惯，与外观无关，可按需取舍）。
+字体族未显式设置：终端用 Herdr 自带 JetBrains Mono、界面用 Geist（字号 14 显式写在 `font_size`）。`copy_on_select` 建议必须保持 `false`：开启后选中即写系统剪贴板，拖选或调整选区会反复覆盖剪贴板，影响其他程序粘贴、剪贴板管理器和跨机剪贴板，容易带出连带问题；它不属于外观，但纳入本配置的安全建议。
 
 ## 5. `mods/pane-equalize/`
 

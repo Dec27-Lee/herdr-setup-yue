@@ -39,7 +39,7 @@
 | `minimum_contrast` | `1` |
 | `appearance` | `dark` |
 
-本机另有 `copy_on_select: false`（选中不写剪贴板，按 `Ctrl+C` 复制）和 `sounds.enabled: true`。这两项属于个人习惯，不在 `fragments/` 里。
+本机另有 `copy_on_select: false`（**建议必须保持关闭**：开启后选中即写系统剪贴板，拖选或调整选区会反复覆盖剪贴板；关闭后按 `Ctrl+C` 复制）和 `sounds.enabled: true`。`copy_on_select` 不随片段发布，但安装后应确认它是 `false`；`sounds.enabled` 属个人习惯。
 
 ## `keys.json` 受管值
 

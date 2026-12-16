@@ -71,8 +71,7 @@ powershell -c "irm https://releases.herdr.dev/app/install.ps1 | iex"
 - core：`%LOCALAPPDATA%\Programs\herdr-core`
 - 会创建开始菜单项，并把 `herdr-app`、`hc` 加入 PATH（新开终端才生效）。
 
-**想装到 D 盘等自定义目录**：安装脚本里 `$dir` 是写死的，直接改官方脚本不可持续。做法是复制脚本到本地，改副本里的 `$dir` 再执行；core 的目录用环境变量 `HC_INSTALL_DIR` 指定。不要装完后手工搬目录，快捷方式和 PATH 会失效。
-
+c
 验证：
 
 ```powershell
@@ -819,10 +818,12 @@ const name = p.name || p.title
 
 配合已有的 `"ctrl-shift-c": "terminal.copy"`、`"ctrl-shift-v": "terminal.paste"` 使用。
 
+> **建议必须保持关闭**：`settings.json` 写 `"copy_on_select": false`（Herdr 默认是 `true`）。开启后选中即写系统剪贴板，拖选或调整选区时会反复覆盖剪贴板，影响其他程序的粘贴、剪贴板管理器和跨机剪贴板，容易带出连带问题。关闭后仍可用 `Ctrl+C` 复制。
+
 **两个行为要知道**：
 
 - **复制会清掉选区**。所以连按两次 `Ctrl+C`：第一次复制，第二次就是中断，不会重复复制同一段。
-- **`settings.json` 里 `copy_on_select` 为 `false`**（本机当前值）：选中本身不写剪贴板，必须再按 `Ctrl+C`。改成 `true` 则一松开鼠标就复制，`Ctrl+C` 只用于「没选中时的中断」。
+- **`copy_on_select` 必须为 `false`**（本机当前值）：选中本身不写剪贴板，必须再按 `Ctrl+C`。设为 `true` 则一松开鼠标就复制，`Ctrl+C` 只用于「没选中时的中断」。
 
 **验证**：拖选一段文字 → `Ctrl+C` → 粘到别处；不选任何东西 → `Ctrl+C` → 终端出现 `^C` 并中断当前命令。
 

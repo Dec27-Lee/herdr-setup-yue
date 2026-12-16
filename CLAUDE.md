@@ -90,6 +90,7 @@ Windows 下把 `~` 换成 `$env:USERPROFILE`。仓库根目录也提供 `verify.
 - **mod 写法**：不要在 `render` 里 `notify()`（切换 space 会冻结视图）；`cx` 不能跨回调保存；动画用 `.frames()` / `.loop()`，不要用定时器做动画；`checking()` 期间不要启动定时器或写文件。
 - **不要提交或手改运行时文件**：`shared.json`、`view.json`、`window.json`、`windows.json`、`seen.json`、`installed.json`、`update-notes*`、`layouts/.state/`、`frame/`、`*.sock`、`*.error`、`gpui-kit.d.ts`、`jsconfig.json`。
 - **背景图不入库**：布局用 `backgrounds/wallpaper.jpg` 占位；换图后要切走再切回布局才重新加载。
+- **`copy_on_select` 必须为 `false`**：开启后选中即写系统剪贴板，拖选或调整选区会反复覆盖剪贴板，影响其他程序粘贴、剪贴板管理器和跨机剪贴板，容易带出连带问题；关闭后仍可用 `Ctrl+C` 复制（`terminal.ctrl-c` 已绑定 `terminal.copy`）。本机固定关闭，安装后要确认这一项。
 - **平台差异**：`appearance` 的选图走 PowerShell（Windows）；macOS/Linux 需把 `pick()` 里的 `exec("powershell.exe", …)` 换成 `exec("cp", [src, dest])`。`win-toast` 只在 Windows 有意义。
 - **本机当前取值**：焦点跟随关闭（`focusFollows=false`），有效延迟 `focusFollowsDelayMs=30`，期望蒙层 `veil=0.48`、边框 `#a8dcff`；侧栏与编辑器 panel 的点击尺寸会覆盖布局声明。详见 `docs/current-setup.md`。
 
