@@ -9,7 +9,6 @@
   },
   "terminal": {
     "ctrl-c": "terminal.copy",
-    "ctrl-v": "terminal.paste_image",
-    "alt-v": "terminal.paste_image"
+    "ctrl-v": "terminal.paste_image"
   }
 }

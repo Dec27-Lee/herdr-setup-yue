@@ -444,6 +444,15 @@ Herdr 桌面端也能把**另一台电脑**添加为远程机器：在 A 电脑�
 
 **方向独立**：A 能登录 B 不代表 B 能登录 A。需要双向就两边各做一次；只配一个方向（例如只让笔记本控制台式机）也完全可用。配好后不要顺手关闭 B 的密码登录，先留密码兜底，确认公钥长期可用后再按第 9 节收紧。
 
+**远程终端粘贴图片（最容易卡住的一步）**：在 A 的 Herdr 里操作 B 的终端时，粘贴图片必须走 Herdr 的 `terminal.paste_image`，在 A 上按 `Ctrl+V`：Herdr 会把图片复制到 B 并粘贴文件路径，Claude Code 再把它当图片附件读取。B 的系统剪贴板里自始至终没有图片，所以 B 上的程序读剪贴板一定会提示「没有图片」，这是设计而非故障。
+
+在 A 上要能一次粘文本、一次粘图片，需要两处配置：
+
+1. Herdr `keys.json`：`"ctrl-v": "terminal.paste_image"`（本仓库 `fragments/keys-fragment.json` 已含）。
+2. Claude Code `~/.claude/keybindings.json`：Chat 上下文加 `"ctrl+v": "chat:imagePaste"`。**Windows 上必须加**——Claude Code 在 Windows 的图片粘贴默认是 `Alt+V`，不重绑的话本机 `Ctrl+V` 没反应；macOS/Linux 默认就是 `Ctrl+V`，不用改。改完要新开 Claude Code 会话。
+
+完整机制、平台差异和验证步骤见 §6.5.7；出现「Alt+V 提示没有图片」「Ctrl+V 没反应」时的排查见第 8 节排错表。
+
 ---
 
 ## 4. 组网：局域网或 Tailscale
@@ -827,29 +836,67 @@ const name = p.name || p.title
 
 **验证**：拖选一段文字 → `Ctrl+C` → 粘到别处；不选任何东西 → `Ctrl+C` → 终端出现 `^C` 并中断当前命令。
 
-#### 6.5.7 跨机粘贴图片（远程终端用 Ctrl+V / Alt+V）
+#### 6.5.7 用 Ctrl+V 统一粘贴文本与图片（本机 + 远程）
 
-**效果**：Herdr 能把发起端电脑的图片送进目标端电脑的终端。实测（Letme 截图 → 在 Letme 的 Herdr 里对 yue 的终端按 `Ctrl+V`）：图片文件落到 yue 的 `%LOCALAPPDATA%\herdr-core\default\files\<终端>\herdr-paste-<时间戳>.png`，终端里粘贴的是这个路径，Claude Code 会把路径当图片附件读取。
+**效果**：在 Herdr 终端里，无论本机还是远程、文本还是图片，统一按 `Ctrl+V`：
 
-**配置**：`keys.json` 的 `terminal` 段：
+| 场景 | 行为 |
+|---|---|
+| 文本（本机 / 远程） | Herdr 直接粘贴文本 |
+| 图片（本机终端） | Herdr 把按键交给程序，Claude Code 读本机剪贴板图片 |
+| 图片（远程终端） | Herdr 把图片复制到目标机（界面出现发送图片提示），终端里粘贴文件路径，Claude Code 当作图片附件读取 |
 
-```json
-"ctrl-v": "terminal.paste_image",
-"alt-v": "terminal.paste_image"
-```
+实测：Letme 截图 → 对 yue 的终端按 `Ctrl+V`，图片落到 yue 的 `%LOCALAPPDATA%\herdr-core\default\files\<终端>\herdr-paste-<时间戳>.png`（2.8 MB、3840×2088），终端里粘贴的是该路径。
 
-`terminal.paste_image` 的语义（Herdr 0.1.21）：目标是另一台机器的终端时，把剪贴板图片复制过去并粘贴其路径；Windows 上剪贴板里是文本时粘贴文本；其余情况把按键交回程序，由程序自己读剪贴板。
+**配置**：两处。
 
-**为什么不直接用程序自己的快捷键**：Claude Code 的 `Alt+V` 是程序快捷键，它读的是**终端所在机器（被控端）的系统剪贴板**。截图在发起端，图片并没有进入被控端的系统剪贴板（实测被控端剪贴板始终只有文本），所以提示「没有图片可以粘贴」。把 `Alt+V` 也绑到 `terminal.paste_image` 后，Herdr 先接手做跨机传输，效果与 `Ctrl+V` 一致。
+1. Herdr `keys.json` 的 `terminal` 段：
+
+   ```json
+   "ctrl-v": "terminal.paste_image"
+   ```
+
+   `terminal.paste_image` 的语义（Herdr 0.1.21）：目标是另一台机器的终端时，把剪贴板图片复制过去并粘贴其路径；Windows 上剪贴板是文本时粘贴文本；其余情况把按键交回程序，由程序自己读剪贴板。
+
+2. Claude Code `~/.claude/keybindings.json`（Windows 必须改，macOS / Linux 不用）：
+
+   ```json
+   {
+     "bindings": [
+       {
+         "context": "Chat",
+         "bindings": {
+           "ctrl+v": "chat:imagePaste"
+         }
+       }
+     ]
+   }
+   ```
+
+   Windows 上 Claude Code 的图片粘贴默认是 `Alt+V`（源码里 `windows`/`wsl` 取 `alt+v`，其余平台取 `ctrl+v`）；把它重绑到 `Ctrl+V` 后，Herdr 在「剪贴板只有图片」时交给程序的那次按键才会触发读图。文本粘贴走终端的 bracketed paste，由 Herdr 负责，不受这个绑定影响。改完需**新开** Claude Code 会话生效。
+
+**平台差异**：
+
+- **macOS / Linux**：Claude Code 原生就是 `Ctrl+V` 粘图片（文本用 Cmd+V，由终端处理）；Herdr 在非 Windows 上对 `Ctrl+V` 也是「本机交给终端」，因此只需 Herdr 绑定，无需改 Claude Code。
+- **WSL**：`alt+v` 与 `ctrl+v` 都支持。
+- **Windows**：必须做上面第 2 步，否则本机 `Ctrl+V` 没反应。
+
+**为什么 `Alt+V` 不能在 Herdr 侧解决**：把 Herdr 的 `alt-v` 绑到 `terminal.paste_image` 实测无效——Herdr 不接管这个组合键，按键仍按程序快捷键处理。既然程序快捷键读的是被控端剪贴板（截图不在那里），远程场景只能靠 `Ctrl+V` 由 Herdr 先接手。
 
 **注意**：
 
 - 被控端剪贴板里不会有图片，图片只以文件形式落在 `herdr-core\default\files\`；这是设计，不是失败。
 - 微信输入法的跨设备图片是「按需注入」：标准粘贴时临时提供，不常驻被控端剪贴板，因此同样需要走 Herdr 的粘贴命令。
-- Windows 上剪贴板是纯文本时，绑定的按键会粘贴文本，而不是交给程序。
-- 不想改 `Alt+V` 时删掉那一行即可；`Ctrl+V` 单独绑定也能完成跨机粘贴。
+- `chat:imagePaste` 只读图片、没有文本回退；剪贴板同时含文本和图片时，Herdr 会优先粘文本。
+- 路径识别的条件是：绝对路径、独占一行、扩展名属于 png/jpg/jpeg/gif/webp；其他格式或相对路径不会被当作图片。
+- 本机截图贴本机终端依赖第 2 步；只改 Herdr 绑定而没有改 Claude Code 键位时，本机 `Ctrl+V` 会「没反应」。
 
-**验证**：发起端截图 → 对远端终端按 `Ctrl+V`（或 `Alt+V`）→ 终端出现图片路径、Claude Code 显示图片附件；被控端 `files\` 目录下出现新 png。
+**验证**：
+
+1. 本机截图 → 终端 `Ctrl+V` → 出现图片附件。
+2. 本机复制文本 → `Ctrl+V` → 粘贴文本。
+3. 发起端截图 → 对远程终端 `Ctrl+V` → 终端出现图片路径、Claude Code 显示图片附件；被控端 `files\` 下出现新 png。
+4. 普通 shell（非 Claude Code）里 `Ctrl+V` 粘贴文本正常。
 
 ### 6.6 代码编辑器侧栏（code-editor mod + tabs-plus 按钮）
 
@@ -1001,7 +1048,8 @@ tailscale ping <IP>
 | 手机提示 **Couldn't reach this machine** | 不在同一网络；Tailscale 没开；sshd 没跑；防火墙；IP/端口填错 | 先在同网络下用局域网 IP 试；确认 `Get-Service sshd` 为 Running、22 端口在监听；确认手机 Tailscale 已连接；用 `tailscale ping` 验证 |
 | 手机提示 **This phone needs a key** | 手机公钥没写入，或写错文件 | Windows 管理员组必须写 `C:\ProgramData\ssh\administrators_authorized_keys`；普通用户写 `%USERPROFILE%\.ssh\authorized_keys`；检查 ACL；`Restart-Service sshd` |
 | **Permission denied (publickey)** | 用户名错；key 未生效；`PubkeyAuthentication no`；Windows 管理员组文件 ACL 太宽 | 用 `ssh -v` 看尝试了哪个文件；检查 `sshd -T`；把 ACL 收紧到只有 SYSTEM/Administrators |
-| 远程终端里 Alt+V 提示没有图片 | 程序快捷键读的是被控端剪贴板，截图不在那里 | 把 `alt-v` 绑到 `terminal.paste_image`（或直接用 `Ctrl+V`）；Herdr 会把图片复制到目标机并粘贴路径，见 §6.5.7 |
+| 远程终端里 Alt+V 提示没有图片 | 程序快捷键读的是被控端剪贴板，截图不在那里；把 Alt+V 绑到 `terminal.paste_image` 实测无效 | 统一改用 `Ctrl+V`：Herdr 传文件 + 粘路径；Windows 还需在 Claude Code 把 `chat:imagePaste` 重绑到 `ctrl+v`，见 §6.5.7 |
+| 本机终端 Ctrl+V 粘图片没反应 | Windows 上 Claude Code 图片粘贴默认是 Alt+V，没重绑 Ctrl+V | 在 `~/.claude/keybindings.json` 的 Chat 上下文加 `"ctrl+v": "chat:imagePaste"`，新开会话，见 §6.5.7 |
 | 连接成功但看不到 agents | 桌面 App 没开/core 没跑；Claude Code 版本低于 2.1.295；用的是 TUI 会话 | 打开桌面 App；升级 Claude Code；TUI 会话不会出现在手机 |
 | 手机一直 **Connecting** | 网络切换；Tailscale 重连；App 状态卡住 | 杀掉 App 重开；切 Wi-Fi/流量；确认 `tailscale status`；仍不行看 issue #6168 |
 | 中文乱码 | 旧版本编码问题 | 升级 Herdr；确认终端/文件使用 UTF-8 |

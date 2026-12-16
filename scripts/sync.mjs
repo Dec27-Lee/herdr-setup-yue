@@ -153,7 +153,7 @@ if (keys) {
   const fragment = {};
   if (keys.global?.['alt-e']) fragment.global = { 'alt-e': keys.global['alt-e'] };
   const terminal = {};
-  for (const key of ['ctrl-c', 'ctrl-v', 'alt-v']) {
+  for (const key of ['ctrl-c', 'ctrl-v']) {
     if (keys.terminal?.[key]) terminal[key] = keys.terminal[key];
   }
   if (Object.keys(terminal).length > 0) fragment.terminal = terminal;

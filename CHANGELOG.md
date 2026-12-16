@@ -3,6 +3,15 @@
 > 本文件只在准备提交、发布到 GitHub 前更新，不随日常开发逐条追加。
 > 格式：`## vX.Y.Z — YYYY-MM-DD`，条目用中文，版本按从新到旧排列。
 
+## v0.1.6 — 2026-12-16
+
+- 修正 v0.1.5 的 `alt-v` 绑定：Herdr 不接管该组合键，远程终端仍无图片；撤回 `terminal.alt-v`，保留 `terminal.ctrl-v: terminal.paste_image`。
+- 方案：在 Claude Code 的 `~/.claude/keybindings.json` 把 `chat:imagePaste` 重绑到 `ctrl+v`（Windows 默认是 `Alt+V`），实测本机 `Ctrl+V` 可粘贴图片；文本仍由 Herdr 粘贴，远程图片仍由 Herdr 复制文件并粘路径。
+- 文档：§6.5.7 重写为「用 Ctrl+V 统一粘贴文本与图片（本机 + 远程）」，补充三场景行为、两处配置、平台差异（macOS/Linux 默认 Ctrl+V、WSL 双支持、Windows 必须改键）、路径识别条件与注意事项。
+- 文档：§3.6 远程操作章节新增「远程终端粘贴图片」前置说明与排查入口。
+- 排错表新增两行：远程 `Alt+V` 提示没有图片、本机 `Ctrl+V` 粘图片没反应。
+- `docs/current-setup.md`：更新按键表，并登记 `keybindings.json` 的本机配置（不属于仓库分发内容）。
+
 ## v0.1.5 — 2026-12-16
 
 - 文档：新增 §6.5.7「跨机粘贴图片」——远程终端用 `Ctrl+V` 或 `Alt+V` 走 `terminal.paste_image`，Herdr 把发起端图片复制到目标机并粘贴路径；程序自身的快捷键读被控端剪贴板，拿不到发起端截图。排错表补一行。

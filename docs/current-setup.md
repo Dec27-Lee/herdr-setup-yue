@@ -47,8 +47,7 @@
 | --- | --- |
 | `global.alt-e` | `layout.toggle`，`id: panel` |
 | `terminal.ctrl-c` | `terminal.copy`（有选区复制，无选区中断） |
-| `terminal.ctrl-v` | `terminal.paste_image`（跨机粘贴图片：复制到目标机并粘贴路径） |
-| `terminal.alt-v` | `terminal.paste_image`（同 Ctrl+V；避免 Claude Code 读被控端剪贴板导致「没有图片」） |
+| `terminal.ctrl-v` | `terminal.paste_image`（统一粘贴：文本由 Herdr 粘；本机图片交给程序；远程图片复制文件 + 粘路径） |
 
 其余按键（`alt-1..9`、`alt-h/j/k/l`、`ctrl-shift-*` 等）是 Herdr 的默认绑定，不随仓库片段发布。
 
@@ -64,6 +63,8 @@
 | `win-toast` | Herdr 通知转发到 Windows 通知中心 |
 
 ## 不入库的本机内容
+
+- `~/.claude/keybindings.json`：Chat 上下文把 `alt+v`、`ctrl+l`、`ctrl+v` 都绑到 `chat:imagePaste`。Windows 上 Claude Code 图片粘贴默认是 `alt+v`，必须加 `ctrl+v` 才能在 Herdr 里用 `Ctrl+V` 粘本机图片（见安装指南 §6.5.7）。这是 Claude Code 用户配置，不属于 Herdr 仓库。
 
 - `backgrounds/` 下的壁纸。
 - 由 `dsh-opencode-palette` 转换出的另外 37 套主题。
