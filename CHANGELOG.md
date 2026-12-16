@@ -3,7 +3,7 @@
 > 本文件只在准备提交、发布到 GitHub 前更新，不随日常开发逐条追加。
 > 格式：`## vX.Y.Z — YYYY-MM-DD`，条目用中文，版本按从新到旧排列。
 
-## v0.2.0 — 2026-12-16
+## v0.1.4 — 2026-12-16
 
 - `code-editor`：侧栏显隐按 space 记忆。切换 space 时恢复该 space 上次的开关状态；首次进入某 space 保持当前状态并记下，之后各 space 的开关互不影响。记忆写入 `shared("code-editor.panels")`（localStorage 镜像），重启保留。
 - `code-editor`：新增 `panelStep()` 纯函数与对应测试，覆盖首次进入、切换恢复、手动开关记录与布局落地窗口。
