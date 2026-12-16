@@ -81,6 +81,47 @@ export function fuzzyScore(query, path) {
   return score + 1 / (p.length + 1);
 }
 
+/** Side panel visibility, remembered per space. `state` holds the space and
+ *  panel visibility last seen, plus a pending restore ({space, open, until})
+ *  while layout() catches up with a run(). `mem` maps a space id to whether
+ *  the panel was open there. Returns the layout action to take ("show" |
+ *  "hide" | null), the choice to remember ({space, open} | null), and the
+ *  next state. The first look at a space keeps its current visibility. */
+export function panelStep(state, visible, space, now) {
+  const mem = state?.mem ?? {};
+  let lastSpace = state?.space ?? null;
+  let seen = state?.seen ?? null;
+  let pending = state?.pending ?? null;
+  let action = null;
+  let remember = null;
+
+  if (space) {
+    // While a restore is in flight the panel still shows the old visibility:
+    // don't read that as the person's choice.
+    if (pending && (pending.space !== space || now >= pending.until)) pending = null;
+    if (pending && visible !== pending.open) {
+      return { action, remember, space: lastSpace, seen, pending };
+    }
+    if (pending) { pending = null; seen = visible; }
+
+    if (lastSpace !== space) {
+      lastSpace = space;
+      seen = visible;
+      if (!Object.prototype.hasOwnProperty.call(mem, space)) remember = { space, open: visible };
+      else if (mem[space] !== visible) {
+        action = mem[space] ? "show" : "hide";
+        pending = { space, open: mem[space], until: now + 1000 };
+      }
+    } else if (seen === null) {
+      seen = visible;
+    } else if (seen !== visible) {
+      seen = visible;
+      remember = { space, open: visible };
+    }
+  }
+  return { action, remember, space: lastSpace, seen, pending };
+}
+
 /** Paths inside the mod are POSIX; only native commands see backslashes. */
 export function toPosix(p) {
   return String(p ?? "").replace(/\\/g, "/");

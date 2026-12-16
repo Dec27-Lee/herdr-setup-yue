@@ -44,7 +44,7 @@ gpui-kit.d.ts、jsconfig.json 由 Herdr 启动时自动生成，未打包。
 | 打开文件 | 点文件名，右侧开页签 |
 | 快速打开 | 聚焦编辑器后 Ctrl+P |
 | 保存 | Ctrl+S（磁盘有变化时进冲突条） |
-| 侧栏开关 | Alt+E；或右上角「文件树」按钮（展开时高亮）；或命令面板 |
+| 侧栏开关 | Alt+E；或右上角「文件树」按钮（展开时高亮）；或命令面板。显隐按 space 记忆：切换 space 时恢复该 space 上次的开关状态 |
 | 终端跳转 | 终端文本里 Ctrl+点击 path:line[:col] |
 | 页签右键菜单 | 在页签上右键：关闭 / 关闭其他 / 关闭右侧 / 关闭已保存 / 全部关闭 / 复制路径 / 复制相对路径 /（md）打开预览或返回源码 / 在文件资源管理器中显示 / 在文件树中定位 |
 | Markdown 阅读 | .md/.markdown/.mdx 默认按窗口宽度自动换行；顶部模式栏切「源码 / 预览」 |
@@ -62,5 +62,5 @@ gpui-kit.d.ts、jsconfig.json 由 Herdr 启动时自动生成，未打包。
 - 页签右键菜单与「打开预览 / 在文件树中定位」依赖 mods/ce-tab-menu；缺它时右键无反应，其余功能照常。
 - 预览使用 Herdr 的 TextView 渲染 Markdown；HTML 中的脚本不执行，样式以 Herdr 主题为准。
 - tabs-plus 是 0.1.21 内置 tabs 的快照克隆；Herdr 升级后需要重新克隆并补按钮。
-- 每个 space 一棵树，切换 space 时页签不跨 space 保留。
+- 每个 space 一棵树，切换 space 时页签不跨 space 保留；侧栏显隐同样按 space 记忆——首次进入某 space 时保持当前状态并记下，之后在该 space 里的开关只影响它自己。
 - win-toast 只在 Herdr 自己发通知时转发（agent 完成/需要你、应用错误等）；普通终端命令跑完不会触发。

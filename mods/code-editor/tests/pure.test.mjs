@@ -84,4 +84,54 @@ eq(normalizeMode("source", true), "source", "normalizeMode source stays source")
 eq(normalizeMode(undefined, true), "source", "normalizeMode unknown mode -> source");
 eq(normalizeMode("PREVIEW", true), "source", "normalizeMode is exact");
 
+// panelStep: the side panel's visibility is remembered per space.
+import { panelStep } from "../pure.js";
+
+const panelState = (over = {}) => ({ space: null, seen: null, pending: null, mem: {}, ...over });
+const rememberOf = (r) => (r.remember ? `${r.remember.space}:${r.remember.open}` : null);
+
+// First look at a space keeps its current visibility and records it.
+let pr = panelStep(panelState(), true, "sp-a", 0);
+eq(pr.action, null, "panelStep first look never runs a command");
+eq(rememberOf(pr), "sp-a:true", "panelStep first look records an open panel");
+pr = panelStep(panelState(), false, "sp-a", 0);
+eq(rememberOf(pr), "sp-a:false", "panelStep first look records a hidden panel");
+
+// Switching to a space whose choice differs restores it.
+pr = panelStep(panelState({ space: "sp-b", seen: false, mem: { "sp-a": true } }), false, "sp-a", 100);
+eq(pr.action, "show", "panelStep shows the panel a space remembers open");
+eq(JSON.stringify(pr.pending), JSON.stringify({ space: "sp-a", open: true, until: 1100 }),
+  "panelStep waits for the layout to catch up");
+pr = panelStep(panelState({ space: "sp-b", seen: true, mem: { "sp-a": false } }), true, "sp-a", 100);
+eq(pr.action, "hide", "panelStep hides the panel a space remembers closed");
+
+// While the restore is in flight the old visibility is not a choice.
+const again = (r, mem, visible, space, now) =>
+  panelStep({ space: r.space, seen: r.seen, pending: r.pending, mem }, visible, space, now);
+let flight = panelStep(panelState({ space: "sp-b", seen: false, mem: { "sp-a": true } }), false, "sp-a", 100);
+let waiting = again(flight, { "sp-a": true }, false, "sp-a", 200);
+eq(waiting.action, null, "panelStep does not repeat an in-flight restore");
+eq(waiting.remember, null, "panelStep does not record the stale visibility");
+
+// The restore landing clears the pending state.
+let landed = again(flight, { "sp-a": true }, true, "sp-a", 200);
+eq(landed.action, null, "panelStep takes no action once the restore lands");
+eq(landed.remember, null, "panelStep records nothing when the restore lands");
+eq(landed.pending, null, "panelStep clears pending when the restore lands");
+
+// A manual toggle in one space records that space only.
+pr = panelStep(panelState({ space: "sp-a", seen: true, mem: { "sp-a": true } }), false, "sp-a", 300);
+eq(rememberOf(pr), "sp-a:false", "panelStep records a manual hide in the shown space");
+eq(pr.action, null, "panelStep does not fight a manual toggle");
+
+// A restore that never lands gives up instead of looping.
+pr = panelStep(panelState({ space: "sp-a", seen: true, pending: { space: "sp-a", open: false, until: 100 } }), true, "sp-a", 500);
+eq(pr.action, null, "panelStep gives up after the pending window");
+eq(pr.pending, null, "panelStep drops an expired pending state");
+
+// No space shown (or checking) leaves the state untouched.
+pr = panelStep(panelState({ space: "sp-a", seen: true, mem: { "sp-a": true } }), true, null, 0);
+eq(pr.action, null, "panelStep needs a shown space");
+eq(pr.space, "sp-a", "panelStep keeps the last space without a shown one");
+
 console.log(`ALL PASS ${count}`);

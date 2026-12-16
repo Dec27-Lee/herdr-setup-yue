@@ -8,7 +8,7 @@ import {
   setShared, shared, spaces, theme, watchFolder, window,
 } from "herdr";
 import * as io from "./io.js";
-import { fuzzyScore, isMarkdown, lineOffset, toPosix } from "./pure.js";
+import { fuzzyScore, isMarkdown, lineOffset, panelStep, toPosix } from "./pure.js";
 import { renderTree, rowIndex } from "./tree.js";
 import { renderTabs } from "./tabs.js";
 import { createEditor, renderEditor } from "./editorpane.js";
@@ -17,6 +17,9 @@ import { handleLink } from "./link.js";
 const STATE_KEY = "code-editor.state";
 const REQUEST_KEY = "code-editor.request";
 const STORE_KEY = "code-editor.state.v1";
+// 侧栏显隐按 space 记忆；与页签状态分开存，避免持久化节奏互相影响。
+const PANEL_KEY = "code-editor.panels";
+const PANEL_STORE = "code-editor.panels.v1";
 const MAX_DRAFT = 400000;
 const DEFAULT_TREE_WIDTH = 240;
 
@@ -100,6 +103,16 @@ function findLayoutBlock(node, modName, stack = null) {
   return null;
 }
 
+function findLayoutNode(node, id) {
+  if (!node || typeof node !== "object") return null;
+  if (node.id === id) return node;
+  for (const child of node.children || []) {
+    const hit = findLayoutNode(child, id);
+    if (hit) return hit;
+  }
+  return null;
+}
+
 export default class CodeEditor extends View {
   init(_props, cx) {
     this.handle = cx.focus_handle();
@@ -157,6 +170,9 @@ export default class CodeEditor extends View {
     try { this.menuSeen = Number(shared("code-editor.menu")?.at) || 0; } catch { this.menuSeen = 0; }
     this.menuConfirm = null;
     this.reveal = null;
+    // 侧栏显隐按 space 记忆：panelMem 存每个 space 的选择，panel 是上次看到的布局状态。
+    this.panelMem = this.loadPanelMem();
+    this.panel = { space: null, seen: null, pending: null };
 
     if (checking()) {
       // check 也会渲染；这里不启动异步任务，避免 check 退出时留下 stranded task。
@@ -173,6 +189,7 @@ export default class CodeEditor extends View {
     if (this.root && this.on == null && this.entries.size === 0 && !this.loading) this.loadRoot(cx);
     cx.timer.every(400, (cx) => {
       this.refreshIfDue(cx);
+      this.syncPanel();
       this.pollRequest(cx); this.pollSelfTest(cx); this.pollLinkTest(cx); this.pollLoadWatchdog(cx);
       this.pollReveal(cx);
     });
@@ -258,6 +275,26 @@ export default class CodeEditor extends View {
     try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); } catch {}
   }
 
+  loadPanelMem() {
+    let s = null;
+    try { s = shared(PANEL_KEY); } catch {}
+    if (!s || typeof s !== "object" || Array.isArray(s)) {
+      try { s = JSON.parse(localStorage.getItem(PANEL_STORE) ?? "null"); } catch {}
+    }
+    const out = {};
+    if (s && typeof s === "object" && !Array.isArray(s)) {
+      for (const [space, open] of Object.entries(s)) {
+        if (typeof open === "boolean") out[space] = open;
+      }
+    }
+    return out;
+  }
+
+  persistPanels() {
+    try { setShared(PANEL_KEY, this.panelMem); } catch {}
+    try { localStorage.setItem(PANEL_STORE, JSON.stringify(this.panelMem)); } catch {}
+  }
+
   schedulePersist(cx) {
     if (this.persistTimer) return;
     this.persistTimer = true;
@@ -288,6 +325,28 @@ export default class CodeEditor extends View {
     this.root = nextRoot;
     this.on = on;
     this.resetWorkspace(cx);
+  }
+
+  // 侧栏显隐按 space 记忆：切到某 space 时恢复它的选择，手动开关后记录。
+  // panel 隐藏时这个 View 不渲染，但定时器仍在跑，所以 timer 和 render 都调用这里。
+  syncPanel() {
+    // overlay 里打开的副本不拥有布局里的侧栏。
+    if (props()?.overlay) return;
+    const tree = layout();
+    const target = tree ? findLayoutBlock(tree, "code-editor") : null;
+    if (!target || !target.ancestors.includes("panel")) return;
+    const node = findLayoutNode(tree, "panel");
+    if (!node) return;
+    const space = spaces().find((s) => s.active)?.id ?? null;
+    const visible = node.hidden !== true;
+    const step = panelStep({ ...this.panel, mem: this.panelMem }, visible, space, Date.now());
+    if (step.remember) {
+      this.panelMem[step.remember.space] = step.remember.open;
+      this.persistPanels();
+    }
+    if (step.action === "show") run("layout.show", { id: "panel" });
+    else if (step.action === "hide") run("layout.hide", { id: "panel" });
+    this.panel = { space: step.space, seen: step.seen, pending: step.pending };
   }
 
   workspaceKey(space = this.space, on = this.on, root = this.root) {
@@ -1468,6 +1527,8 @@ export default class CodeEditor extends View {
           onToggleFolder() {}, onOpenFile() {},
         }));
     }
+    // space 切换会重渲染本 mod：在这里立即应用该 space 的侧栏选择，不用等 400ms 定时器。
+    this.syncPanel();
     const t = theme();
     const body = h_flex().id("ce-body").flex_1().min_h(0).items_stretch()
       .on_mouse_down("left", (_event, cx) => cx.stop_propagation())
