@@ -1,7 +1,7 @@
 # Herdr 主题与样式配置（vercel-soft + 四等分卡片 + 背景图）
 
 > 导出自一台 Windows 机器上**当前生效**的 Herdr 配置，Herdr App `0.1.21` / herdr-core `0.1.23`。
-> 完整可安装文件在本仓库的 `themes/`、`layouts/`、`mods/`；打包好的 **`herdr-vercel-soft-style-pack.zip`** 见 GitHub Releases。内容：主题、纯样式布局、settings/keys 片段，以及两个配套 mod（`pane-equalize`：自动均分 + 会话名标题 + 焦点跟随鼠标；`appearance`：外观设置面板）。
+> 完整可安装文件在本仓库的 `themes/`、`layouts/`、`mods/`；打包版 **`herdr-vercel-soft-style-pack.zip`** 可在 GitHub Releases 获取（若已发布）。内容：主题、纯样式布局、settings/keys 片段，以及两个配套 mod（`pane-equalize`：自动均分 + 会话名标题 + 焦点跟随鼠标；`appearance`：外观设置面板）。
 > 所有文件放到 `%USERPROFILE%\.config\herdr-app\`（macOS/Linux：`~/.config/herdr-app/`）的对应子目录下即可。
 > 本仓库还提供含代码编辑器侧栏和 tabs-plus 按钮的 `layouts/main-equalize.json`（见 `mods/code-editor`）；样式包里的布局是**纯样式版**（`main-equalize-style-only.json`），两者按需选用。
 
@@ -73,7 +73,7 @@ Vercel 风格深色皮肤。关键颜色：背景 `#111111`、前景 `#ededed`�
 
 > 先备份现有的 `themes/`、`layouts/`、`settings.json`、`keys.json`。
 
-1. **获取文件**：克隆本仓库，或解压 Releases 里的 `herdr-vercel-soft-style-pack.zip`。
+1. **获取文件**：克隆本仓库，或解压打包版 `herdr-vercel-soft-style-pack.zip`（若已发布）。
 2. **主题**：复制 `themes/vercel-soft.json` 到 `~/.config/herdr-app/themes/`。
 3. **背景图**：找一张图放进 `backgrounds/`（目录不存在就新建），把布局根 `background.image` 改成它的相对路径，如 `backgrounds/my-wallpaper.jpg`。不想要背景就按第 3 节说明把背景相关字段去掉。
 4. **布局**：把 `layouts/main-equalize-style-only.json` 复制为 `layouts/main-equalize.json`（或你自己的布局名）。
