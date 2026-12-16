@@ -1,0 +1,11 @@
+{
+  "place": "none",
+  "title": "Code Editor",
+  "focusable": true,
+  "link_handlers": [ { "kind": "file", "pattern": "." } ],
+  "capabilities": { "fs": { "read": true } },
+  "palette": [
+    { "title": "打开/收起代码编辑器侧栏", "command": "layout.toggle", "args": { "id": "panel" },
+      "words": "editor code files tree 编辑器 代码 文件树 侧栏" }
+  ]
+}

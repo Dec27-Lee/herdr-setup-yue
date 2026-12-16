@@ -1,0 +1,10 @@
+{
+  "name": "herdr-setup-yue",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Yue's personal Herdr setup: layouts, mods, themes and AI-readable docs.",
+  "scripts": {
+    "validate": "node scripts/validate.mjs"
+  }
+}

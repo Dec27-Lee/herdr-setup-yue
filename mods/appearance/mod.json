@@ -1,0 +1,8 @@
+{
+  "place": "none",
+  "title": "Appearance",
+  "overlay": { "width": 920, "height": 820 },
+  "palette": [
+    { "title": "外观设置", "command": "mod.open", "args": { "name": "appearance" }, "words": "appearance theme font background wallpaper 外观 主题 字体 背景 壁纸" }
+  ]
+}

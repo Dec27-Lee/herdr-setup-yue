@@ -1,0 +1,22 @@
+herdr-setup-yue
+Copyright 2026 Yue (GitHub: Dec27-Lee)
+
+This repository contains modified derivatives of Herdr's built-in mods:
+
+- mods/pane-equalize/main.js — derived from Herdr's "pane" mod (0.1.18).
+  Changes: equal-width panes on split/close, terminal-title priority for headers,
+  focus follows mouse (with shared focusLook state).
+- mods/tabs-plus/main.js — derived from Herdr's "tabs" mod (0.1.21).
+  Changes: added a Files (文件树) toggle button between "+" and the window buttons.
+
+Herdr is licensed under the Apache License, Version 2.0.
+These derivative files are distributed under the Apache License, Version 2.0.
+
+All other mods, layouts, themes, scripts and documents in this repository are
+original work by Yue unless otherwise noted.
+
+Herdr is a trademark of its owners. This repository is an unofficial personal
+setup and is not affiliated with or endorsed by Herdr.
+
+The theme name "vercel-soft" describes its design inspiration; Vercel is a
+trademark of Vercel Inc. This repository is not affiliated with Vercel.

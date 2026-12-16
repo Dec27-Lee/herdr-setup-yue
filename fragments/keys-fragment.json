@@ -1,0 +1,13 @@
+{
+  "global": {
+    "alt-e": {
+      "command": "layout.toggle",
+      "args": {
+        "id": "panel"
+      }
+    }
+  },
+  "terminal": {
+    "ctrl-c": "terminal.copy"
+  }
+}

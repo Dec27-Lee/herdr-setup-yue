@@ -1,0 +1,36 @@
+{
+  "name": "herdr-setup-yue",
+  "version": "0.1.0",
+  "herdr": {
+    "app": "0.1.21",
+    "core": "0.1.23"
+  },
+  "appHome": "~/.config/herdr-app",
+  "components": [
+    { "type": "mod", "name": "appearance", "src": "mods/appearance/", "dest": "mods/appearance/", "strategy": "copy" },
+    { "type": "mod", "name": "code-editor", "src": "mods/code-editor/", "dest": "mods/code-editor/", "strategy": "copy" },
+    { "type": "mod", "name": "ce-tab-menu", "src": "mods/ce-tab-menu/", "dest": "mods/ce-tab-menu/", "strategy": "copy" },
+    { "type": "mod", "name": "pane-equalize", "src": "mods/pane-equalize/", "dest": "mods/pane-equalize/", "strategy": "copy" },
+    { "type": "mod", "name": "tabs-plus", "src": "mods/tabs-plus/", "dest": "mods/tabs-plus/", "strategy": "copy" },
+    { "type": "mod", "name": "win-toast", "src": "mods/win-toast/", "dest": "mods/win-toast/", "strategy": "copy", "platform": "windows" },
+    { "type": "layout", "name": "main-equalize", "src": "layouts/main-equalize.json", "dest": "layouts/main-equalize.json", "strategy": "copy", "requires": ["appearance", "code-editor", "ce-tab-menu", "pane-equalize", "tabs-plus", "win-toast"] },
+    { "type": "layout", "name": "main-equalize-style-only", "src": "layouts/main-equalize-style-only.json", "dest": "layouts/main-equalize-style-only.json", "strategy": "copy", "requires": ["appearance", "pane-equalize"] },
+    { "type": "theme", "name": "vercel-soft", "src": "themes/vercel-soft.json", "dest": "themes/vercel-soft.json", "strategy": "copy" },
+    { "type": "fragment", "name": "settings", "src": "fragments/settings-fragment.json", "dest": "settings.json", "strategy": "merge-json" },
+    { "type": "fragment", "name": "keys", "src": "fragments/keys-fragment.json", "dest": "keys.json", "strategy": "merge-json" }
+  ],
+  "verify": [
+    "herdr-app check {appHome}/mods/appearance",
+    "herdr-app check {appHome}/mods/code-editor",
+    "herdr-app check {appHome}/mods/ce-tab-menu",
+    "herdr-app check {appHome}/mods/pane-equalize",
+    "herdr-app check {appHome}/mods/tabs-plus",
+    "herdr-app check {appHome}/mods/win-toast",
+    "herdr-app status # errors must be []"
+  ],
+  "notes": [
+    "backgrounds/wallpaper.jpg is not included; add your own or set the layout root background to \"canvas\".",
+    "install scripts merge fragments with existing values winning by default; use -Force/--force to let fragments win.",
+    "pane-equalize and tabs-plus are modified derivatives of Herdr built-in mods (Apache-2.0); see NOTICE."
+  ]
+}
