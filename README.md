@@ -48,6 +48,26 @@ cd herdr-setup-yue
 
 期望：每个 `herdr-app check` 输出 `check passed`，且 `herdr-app status` 的 `errors` 为 `[]`。
 
+## Agent instructions
+
+`AGENTS.md`（Codex、dsh 等）和 `CLAUDE.md`（Claude Code）是同一份说明，正文由 `npm run sync-agents` 双向同步：只改一份，然后运行脚本（默认以较新的一份为准，也可 `--from agents|claude` 指定）；`npm run check-agents` 校验一致性，CI 会跑这一步。
+
+## Updating
+
+日常改动发生在 `~/.config/herdr-app`（Herdr 热加载、外观面板会写布局），仓库是发布快照。现场改完后：
+
+```bash
+npm run sync              # 回同步 mods / 布局 / 主题 / 片段，自动脱敏
+npm run sync -- --dry-run # 只看会改哪些文件
+npm run sync-agents       # AGENTS.md / CLAUDE.md 一致（改过任一份时）
+npm run check-agents
+git diff                  # 检查差异
+npm run validate
+git commit -am "Update ..." && git tag vX.Y.Z && git push origin main --follow-tags
+```
+
+覆盖范围、衍生 mod 迁移和 Herdr 升级清单见 [docs/updating.md](docs/updating.md)。
+
 ## Background image
 
 `layouts/*.json` 引用 `backgrounds/wallpaper.jpg`，图片不随仓库分发。放入自己的图片，或按 `docs/theme-style.md` 把布局根 `background` 改为 `"canvas"` 并去掉 alpha 颜色。
@@ -59,9 +79,9 @@ layouts/            two layouts (full + style-only)
 mods/               appearance, code-editor, ce-tab-menu, pane-equalize, tabs-plus, win-toast
 themes/             vercel-soft.json
 fragments/          settings / keys merge fragments
-docs/               installation guide, theme & style guide (Chinese)
+docs/               installation guide, theme & style guide, update guide (Chinese)
 backgrounds/        put wallpaper.jpg here (not committed)
-scripts/            validate.mjs (JSON + JS syntax checks)
+scripts/            validate.mjs, sync.mjs (live -> repo), sync-agents.mjs (AGENTS/CLAUDE)
 install.*           install into ~/.config/herdr-app
 verify.*            run herdr-app check + status
 AGENTS.md           instructions for AI agents
@@ -72,6 +92,8 @@ manifest.json       machine-readable component list
 
 - [完整安装与使用指南](docs/install-guide.md)：手机/电脑 SSH、Tailscale、Herdr 安装、自建 mod、排错。
 - [主题与样式配置](docs/theme-style.md)：vercel-soft 主题、背景透明度、焦点跟随、pane 外观。
+- [本机当前配置](docs/current-setup.md)：发布时的实际取值（焦点跟随关闭、延迟 30ms、侧栏/panel 点击尺寸等）。
+- [更新与发布](docs/updating.md)：现场改动如何回同步、衍生 mod 迁移、Herdr 升级清单。
 
 ## License
 

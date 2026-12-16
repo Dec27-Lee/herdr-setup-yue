@@ -178,20 +178,6 @@ export default class CodeEditor extends View {
     });
     // 页签右键菜单的动作要立刻生效，用更短的轮询间隔。
     cx.timer.every(120, (cx) => this.pollMenu(cx));
-    // DIAG-TEMP: 临时诊断，定位空白树后删除。
-    cx.timer.every(500, (cx) => {
-      let info = null;
-      try {
-        info = {
-          root: this.root, on: this.on, space: this.space,
-          entries: this.entries.size, rootRows: (this.entries.get("") ?? []).length,
-          loading: this.loading, error: this.error, rootLoaded: this.rootLoaded,
-          tabs: this.tabs.length, editor: Boolean(this.editor),
-          off: this.treeScroll.offset(), content: this.treeScroll.content_size(), viewport: this.treeScroll.viewport_size(),
-        };
-      } catch (e) { info = { err: String(e?.message ?? e) }; }
-      try { setShared("code-editor.diag3", { info, at: Date.now() }); } catch {}
-    });
     cx.timer.every(10000, (cx) => { this.pollOpenFiles(cx); });
     cx.timer.after(150, () => {
       if (this.editor) this.editor.focus();

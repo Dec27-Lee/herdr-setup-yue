@@ -1,11 +1,24 @@
-# Changelog
+# 变更记录
+
+> 本文件只在准备提交、发布到 GitHub 前更新，不随日常开发逐条追加。
+> 格式：`## vX.Y.Z — YYYY-MM-DD`，条目用中文，版本按从新到旧排列。
+
+## v0.1.1 — 2026-12-16
+
+- 同步 `mods/code-editor`：列目录时处理符号链接目录；移除 `main.js` 里的临时诊断代码。
+- 新增 `docs/updating.md`：现场 → 仓库的更新流程、衍生 mod 迁移、Herdr 升级检查清单。
+- 新增 `scripts/sync.mjs`（`npm run sync`）：把现场 6 个 mod、`main-equalize` 布局、`vercel-soft` 主题和 settings/keys 片段回同步到仓库；自动脱敏，不复制运行时状态。
+- 新增 `scripts/sync-agents.mjs`（`npm run sync-agents` / `npm run check-agents`）：保持 `AGENTS.md` 与 `CLAUDE.md` 正文一致，CI 会校验。
+- 新增 `docs/current-setup.md`：记录本机当前实际取值（焦点跟随关闭、延迟 30ms、侧栏/panel 点击尺寸、受管 settings/keys）。
+- 文档：移除仓库内“打包版 zip”的表述，明确以源码 + 安装脚本为准。
 
 ## v0.1.0 — 2026-12-16
 
-- Initial public scaffold of Yue's Herdr setup.
-- Layouts: `main-equalize` (full) and `main-equalize-style-only`.
-- Mods: appearance, code-editor, ce-tab-menu, pane-equalize, tabs-plus, win-toast.
-- Theme: `vercel-soft`.
-- Settings/keys fragments and idempotent install/verify scripts (PowerShell + bash).
-- Docs: installation guide and theme/style guide.
-- Tested with Herdr App 0.1.21 / herdr-core 0.1.23 on Windows 11.
+- 首次发布 Yue 的 Herdr 配置与 mod 参考仓库。
+- 布局：`main-equalize`（完整版）与 `main-equalize-style-only`（纯样式版）。
+- Mod：`appearance`、`code-editor`、`ce-tab-menu`、`pane-equalize`、`tabs-plus`、`win-toast`，每个带 `RECIPE.md`。
+- 主题：`vercel-soft`。
+- `settings.json` / `keys.json` 合并片段，以及 PowerShell / bash 的安装与验证脚本。
+- 文档：完整安装与使用指南（手机/电脑 SSH、Tailscale、Herdr 安装、排错）、主题与样式说明。
+- Apache-2.0 许可证与衍生 mod 归属说明（`NOTICE`）。
+- 验证环境：Herdr App 0.1.21 / herdr-core 0.1.23，Windows 11。

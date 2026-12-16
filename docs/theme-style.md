@@ -3,7 +3,9 @@
 > 导出自一台 Windows 机器上**当前生效**的 Herdr 配置，Herdr App `0.1.21` / herdr-core `0.1.23`。
 > 完整可安装文件在本仓库的 `themes/`、`layouts/`、`mods/`。内容：主题、纯样式布局、settings/keys 片段，以及两个配套 mod（`pane-equalize`：自动均分 + 会话名标题 + 焦点跟随鼠标；`appearance`：外观设置面板）。
 > 所有文件放到 `%USERPROFILE%\.config\herdr-app\`（macOS/Linux：`~/.config/herdr-app/`）的对应子目录下即可。
-> 本仓库还提供含代码编辑器侧栏和 tabs-plus 按钮的 `layouts/main-equalize.json`（见 `mods/code-editor`）；样式包里的布局是**纯样式版**（`main-equalize-style-only.json`），两者按需选用。
+> 本机实际在用的 `main-equalize.json` 还包含代码编辑器侧栏和 tabs-plus 按钮（见 `mods/code-editor`）；样式包里的布局是**纯样式版**（`main-equalize-style-only.json`），两者按需选用。
+>
+> 本文的「默认值」指代码默认；**本机当前取值**（焦点跟随关闭、延迟 30ms、侧栏折叠、panel 点击尺寸等）见 [`docs/current-setup.md`](current-setup.md)。
 
 ## 0. 会得到什么
 

@@ -1,0 +1,70 @@
+# 本机当前配置（发布快照）
+
+> 记录发布时本机 `~/.config/herdr-app` 的实际取值，供对照和排错。
+> 运行时状态（`shared.json`、`layouts/.state/`、`view.json` 等）不入库，换机后以实际安装结果为准。
+
+## 版本
+
+- Herdr App `0.1.21` / herdr-core `0.1.23`，Windows 11。
+- 六个 mod 在发布时都通过 `herdr-app check`，`herdr-app status` 的 `errors` 为 `[]`。
+
+## 布局与外观
+
+- 布局：`main-equalize`（`main-equalize-style-only` 是纯样式模板，本机未启用）。
+- 主题：`vercel-soft`；`settings.json` 的 `appearance` 为 `dark`。
+- 侧栏：布局声明 `268px`；本机点击状态 `sidebar.collapsed=true`，实际折叠为 `44px`（`shared.json` 的 `sidebar.width=268`）。
+- 编辑器 panel：布局声明 `520px`（`min 280` / `max 900`）；本机点击状态为 `1010px`。
+- 背景图：本机为 `backgrounds/wallpaper-1795671230290.jpg`；仓库用 `backgrounds/wallpaper.jpg` 占位。
+- 三层透图：`terminal_opacity=0.65`；pane 卡片 `#1111111a`（约 10%）；`work-body` 遮罩 `#000000a6`（65%）。
+- 弹窗底色不透明：`surface=#161616`、`popover=#1a1a1a`、`raised=#1f1f1f`；只有 `chrome=#0c0c0ca6` 跟随透图。
+
+## 焦点跟随鼠标
+
+- 当前**关闭**：`shared.json` 的 `focusFollows=false`；在外观设置「交互」里开启后生效。
+- 有效停留时长：`focusFollowsDelayMs=30`（代码默认 100ms，面板范围 30–400ms）。
+- `shared.json` 里另有旧键 `focusFollowsDelay=75`，当前代码不读取，可忽略。
+- 期望外观：未选中蒙层 `veil=0.48`，选中边框 `#a8dcff`（`shared.json` 的 `focusLook`）。
+- 指针离开终端时，`pane-equalize` 会把当前布局的 `pane.veil` 置 0、`focus.color` 用普通边框色，形成「未选中」观感。
+
+## `settings.json` 受管值
+
+| 键 | 值 |
+| --- | --- |
+| `zoom` | `1` |
+| `font_size` | `14` |
+| `font_ligatures` | `false` |
+| `terminal_line_height` | `1` |
+| `terminal_cell_width` | `1` |
+| `terminal_scroll_speed` | `1` |
+| `minimum_contrast` | `1` |
+| `appearance` | `dark` |
+
+本机另有 `copy_on_select: false`（选中不写剪贴板，按 `Ctrl+C` 复制）和 `sounds.enabled: true`。这两项属于个人习惯，不在 `fragments/` 里。
+
+## `keys.json` 受管值
+
+| 键 | 动作 |
+| --- | --- |
+| `global.alt-e` | `layout.toggle`，`id: panel` |
+| `terminal.ctrl-c` | `terminal.copy`（有选区复制，无选区中断） |
+
+其余按键（`alt-1..9`、`alt-h/j/k/l`、`ctrl-shift-*` 等）是 Herdr 的默认绑定，不随仓库片段发布。
+
+## Mods
+
+| mod | 说明 |
+| --- | --- |
+| `appearance` | 外观设置面板；选图依赖 PowerShell |
+| `code-editor` | 文件树 + 多页签编辑器 + Markdown 预览 + 链接跳转 |
+| `ce-tab-menu` | 页签右键菜单（code-editor 必需） |
+| `pane-equalize` | 自动均分、终端标题优先、焦点跟随（当前关闭） |
+| `tabs-plus` | 标签栏 + 文件树按钮 |
+| `win-toast` | Herdr 通知转发到 Windows 通知中心 |
+
+## 不入库的本机内容
+
+- `backgrounds/` 下的壁纸。
+- 由 `dsh-opencode-palette` 转换出的另外 37 套主题。
+- `mods/code-editor/VERIFY.md`（含本机路径）。
+- `shared.json`、`view.json`、`window.json`、`windows.json`、`seen.json`、`installed.json`、`update-notes*`、`layouts/.state/`、`frame/`。
+- Herdr 自动生成的 `gpui-kit.d.ts`、`jsconfig.json`。

@@ -1,4 +1,9 @@
-# AGENTS.md — 给 AI 执行者的说明
+<!-- sync:start -->
+> 本文件同时以 `AGENTS.md`（Codex、dsh 等读取）和 `CLAUDE.md`（Claude Code 读取）发布，正文内容一致。
+> 只改其中一份，然后运行 `npm run sync-agents`（默认把较新的一份同步到另一份，可用 `--from agents|claude` 指定）；`npm run check-agents` 校验是否一致。
+<!-- sync:end -->
+
+# Herdr setup — agent instructions
 
 本仓库是 Yue 的 Herdr 配置与 mod 参考。Herdr 桌面 App 会热加载 `~/.config/herdr-app` 下的布局、按键、主题和 mod；按本文件安装、修改和验证。
 
@@ -53,8 +58,12 @@ cd herdr-setup-yue
 | `themes/vercel-soft.json` | 当前主题 |
 | `fragments/` | `settings.json` / `keys.json` 的合并片段 |
 | `manifest.json` | 机器可读的组件清单（源、目标、合并方式、验证命令） |
-| `docs/` | 完整安装指南、主题与样式说明 |
+| `docs/current-setup.md` | 本机当前实际取值（发布快照；运行时状态不入库） |
+| `docs/updating.md` | 更新流程：现场 → 仓库、衍生 mod 迁移、Herdr 升级清单 |
+| `scripts/sync.mjs` | 把现场 `~/.config/herdr-app` 的受管文件回同步到仓库，自动脱敏 |
+| `scripts/sync-agents.mjs` | 在 `AGENTS.md` 与 `CLAUDE.md` 之间双向同步正文 |
 | `scripts/validate.mjs` | 校验所有 JSON 与 JS 语法 |
+| `AGENTS.md` / `CLAUDE.md` | 同一份 agent 说明：前者给 Codex/dsh，后者给 Claude Code |
 
 ## 4. 验证（必须实际执行）
 
@@ -68,7 +77,7 @@ herdr-app check ~/.config/herdr-app/mods/win-toast
 herdr-app status        # errors 必须为 []
 ```
 
-Windows 下把 `~` 换成 `$env:USERPROFILE`。仓库根目录也提供 `verify.ps1` / `verify.sh` 和 `npm run validate`。
+Windows 下把 `~` 换成 `$env:USERPROFILE`。仓库根目录也提供 `verify.ps1` / `verify.sh`、`npm run validate` 和 `npm run check-agents`。
 
 `herdr-app check` 只验证初始描述和立即渲染，不跑异步状态；改完还要在 App 里实际打开面板、切换布局观察。
 
@@ -82,14 +91,53 @@ Windows 下把 `~` 换成 `$env:USERPROFILE`。仓库根目录也提供 `verify.
 - **不要提交或手改运行时文件**：`shared.json`、`view.json`、`window.json`、`windows.json`、`seen.json`、`installed.json`、`update-notes*`、`layouts/.state/`、`frame/`、`*.sock`、`*.error`、`gpui-kit.d.ts`、`jsconfig.json`。
 - **背景图不入库**：布局用 `backgrounds/wallpaper.jpg` 占位；换图后要切走再切回布局才重新加载。
 - **平台差异**：`appearance` 的选图走 PowerShell（Windows）；macOS/Linux 需把 `pick()` 里的 `exec("powershell.exe", …)` 换成 `exec("cp", [src, dest])`。`win-toast` 只在 Windows 有意义。
+- **本机当前取值**：焦点跟随关闭（`focusFollows=false`），有效延迟 `focusFollowsDelayMs=30`，期望蒙层 `veil=0.48`、边框 `#a8dcff`；侧栏与编辑器 panel 的点击尺寸会覆盖布局声明。详见 `docs/current-setup.md`。
 
-## 6. 修改与发布
+## 6. 修改、更新与发布
 
-1. 改 `mods/` 或 `layouts/` 后执行 `npm run validate`，再在本机跑 `verify.ps1` / `verify.sh`。
-2. 更新 `CHANGELOG.md` 和 `manifest.json` 的版本号。
-3. 打 tag（`vX.Y.Z`）并推送。
-4. 提交前确认没有把本机路径、用户名、壁纸或运行时状态带进仓库。
+日常改动发生在 `~/.config/herdr-app`（Herdr 热加载，外观面板会直接写布局和 `settings.json`）；仓库是发布快照。
 
-## 7. 许可
+现场改完后：
+
+```bash
+npm run sync              # 回同步 6 个 mod、main-equalize 布局、vercel-soft 主题、settings/keys 片段
+npm run sync -- --dry-run # 预演，不写文件
+npm run sync-agents       # AGENTS.md / CLAUDE.md 双向同步（改过任一份时）
+npm run check-agents      # 校验两份是否一致
+git diff                  # 检查：背景路径应为占位、测试夹具应脱敏、无个人路径
+npm run validate
+node mods/code-editor/tests/pure.test.mjs
+```
+
+提交前按第 7 节写 `CHANGELOG.md`，同步更新 `manifest.json` / `package.json` 的 `version`，再提交并打 tag（`vX.Y.Z`）。
+
+反向应用（另一台机器或重装）：`install.ps1` / `install.sh`，再跑 `verify.ps1` / `verify.sh`。
+
+规则细节见 `docs/updating.md`，重点：
+
+- `sync` 不复制运行时状态（`shared.json`、`view.json`、`layouts/.state/` 等）、背景图、`VERIFY.md`、自动生成的 `.d.ts`/`jsconfig.json`；发现个人路径会中止。
+- `pane-equalize`、`tabs-plus` 是上游 mod 的克隆。Herdr 升级后重新克隆上游，把本仓库的改动移植过去，更新 `mod.json` 的 `cloned_from`、文件头声明和 `NOTICE`，不要直接用上游覆盖。
+- `layouts/main-equalize-style-only.json` 不同步，是手工维护的纯样式模板。
+- 外观面板的 `focusLook` 存在 `shared.json`，不随 sync；要固化就写进布局的 `pane.veil` / `pane.focus.color`。
+
+## 7. 版本与 CHANGELOG 规范
+
+- **只在提交/发布前写**：`CHANGELOG.md` 不随日常开发逐条追加；开发过程中不改，准备提交到 GitHub 时再汇总本次要发布的变更写一条。
+- **语言与格式**：中文；`## vX.Y.Z — YYYY-MM-DD`，版本从新到旧排列；文件顶部保留“只在提交前更新”的说明。
+- **版本号**：
+  - `X`（主版本）：不兼容的配置/布局格式变化，或需要手工迁移；
+  - `Y`（次版本）：新增 mod、布局、功能或文档结构；
+  - `Z`（修订）：修复、同步上游、文档修正、参数调整。
+- **发布步骤**：写 `CHANGELOG.md` → 同步更新 `manifest.json` 与 `package.json` 的 `version` → 提交 → 打同名 tag `vX.Y.Z` → 推送。
+- `CHANGELOG.md` 不由 `npm run sync` 生成，手工维护。
+
+## 8. 文档同步（AGENTS.md ↔ CLAUDE.md）
+
+- 两份文件正文必须一致；`AGENTS.md` 给 Codex、dsh 等读取，`CLAUDE.md` 给 Claude Code 读取。
+- 只改一份，然后 `npm run sync-agents`：默认比较 mtime，把较新的一份写到另一份；也可 `npm run sync-agents -- --from agents` 或 `--from claude` 明确方向。
+- `npm run check-agents` 比较同步区之后的正文；CI 会跑这一步，不一致会失败。
+- 顶部的 `<!-- sync:start --> … <!-- sync:end -->` 块是同步说明本身，不参与正文比较；新文件缺少这个块时，以源文件的块补上。
+
+## 9. 许可
 
 Apache-2.0，见 `LICENSE` 和 `NOTICE`。`pane-equalize`、`tabs-plus` 是 Herdr 自带 mod 的修改版，按 Apache-2.0 分发；不要重新分发 Herdr 自带 mod、图标或 `AGENTS.md` 原文。

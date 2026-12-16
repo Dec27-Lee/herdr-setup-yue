@@ -35,11 +35,6 @@ function granted(abs) {
   }
 }
 
-// fs 读取抛出的权限错误（"outside every granted read root"）回退到 exec。
-function denied(error) {
-  return /granted|not permitted|access is denied|EPERM|EACCES/i.test(String(error?.message ?? error));
-}
-
 function notFound(error) {
   return /ENOENT|no such file|not found/i.test(String(error?.message ?? error));
 }
@@ -52,7 +47,7 @@ async function fsEntries(abs) {
     if (out.length >= PER_FOLDER + 1) break;
     let dir = d.isDirectory();
     // Windows 的 junction/符号链接在 Dirent 里不算目录，按目标判断。
-    if (!dir && (d.isSymbolicLink() || d.isFIFO?.() === undefined)) {
+    if (!dir && d.isSymbolicLink()) {
       try {
         dir = (await fs.stat(`${abs.replace(/\/+$/, "")}/${d.name}`)).isDirectory();
       } catch {
@@ -211,7 +206,8 @@ export async function readText(root, rel) {
         text = await fs.readFile(abs, "utf8");
       } catch (error) {
         if (notFound(error)) return { text: null, error: MISSING };
-        if (!denied(error)) return { text: null, error: errorMessage(error) };
+        // 和 listDir 一样：fs 快路径的任何异常都交给 readTextFile，
+        // 不让宿主 fs 沙箱的运行时差异直接变成读文件失败。
         text = undefined;
       }
     }
