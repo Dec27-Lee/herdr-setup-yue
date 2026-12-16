@@ -1,17 +1,37 @@
 // Pure helpers for the code editor mod. No imports from "herdr" here, so the
 // functions stay testable under plain Node.
 
-// Same table as mods/files/main.js:58, so ts/tsx and friends get highlighting.
+// Extensions mapped onto a syntax token Herdr's bundled syntect set actually has.
+// (Same base table as mods/files/main.js, extended with fallbacks tested against Herdr 0.1.21.)
 const LANG = {
   ts: "js", tsx: "js", mts: "js", cts: "js", jsx: "js", mjs: "js", cjs: "js",
-  jsonc: "json", toml: "yaml", svelte: "html", vue: "html",
+  jsonc: "json", json5: "json",
+  toml: "yaml", vue: "html", svelte: "html", astro: "html", htm: "html",
+  mdx: "markdown",
+  scss: "css", sass: "css",
+  psm1: "ps1", psd1: "ps1",
+  zsh: "bash", ksh: "bash",
+  ini: "properties", cfg: "properties", conf: "properties", env: "properties",
+  editorconfig: "properties", gitconfig: "properties",
+  h: "cpp", hpp: "cpp", cc: "cpp", cxx: "cpp", hh: "cpp",
+  // No bundled Swift/Kotlin/Dart grammar: JS highlighting still colors strings,
+  // numbers, comments and the let/var/function keywords they share.
+  swift: "js", kt: "js", kts: "js", dart: "js",
+};
+// Extension-less files recognized by name.
+const LANG_BY_NAME = {
+  ".env": "properties", ".editorconfig": "properties", ".gitconfig": "properties",
+  makefile: "makefile", gnumakefile: "makefile",
 };
 
 /** Editor language for a relative path: known extensions map through LANG,
- *  unknown extensions pass through, no extension (or a dotfile with none) is "txt". */
+ *  special names map through LANG_BY_NAME, unknown extensions pass through,
+ *  no extension (or a dotfile with none) is "txt". */
 export function langFor(rel) {
   const name = String(rel ?? "");
   const base = name.slice(name.lastIndexOf("/") + 1);
+  const lowerBase = base.toLowerCase();
+  if (LANG_BY_NAME[lowerBase]) return LANG_BY_NAME[lowerBase];
   const dot = base.lastIndexOf(".");
   if (dot <= 0) return "txt";
   const ext = base.slice(dot + 1).toLowerCase();
@@ -125,6 +145,74 @@ export function panelStep(state, visible, space, now) {
 /** Paths inside the mod are POSIX; only native commands see backslashes. */
 export function toPosix(p) {
   return String(p ?? "").replace(/\\/g, "/");
+}
+
+/** Where a dragged editor tab would land (VS Code style).
+ *  `groups`: [{ id, tabs: [path, ...] }] in visual order. `bounds`:
+ *  { groups: {gid -> rect}, tabBar: {gid -> rect}, tabs: {path -> rect} } in window px.
+ *  Returns null (no target), { groupId, mode: "tab", index, lineX } (drop before
+ *  tab `index` of that group's tab bar, insertion line at window x `lineX`), or
+ *  { groupId, mode: "split", side: "left" | "right" } (drop in the left/right
+ *  half of the group's editor area -> split on that side).
+ *  A lone tab of a single group dropped on its own editor area is a no-op (null). */
+export function dropTarget(groups, bounds, x, y, drag) {
+  const gbounds = bounds?.groups ?? {};
+  const barBounds = bounds?.tabBar ?? {};
+  const tabBounds = bounds?.tabs ?? {};
+  for (const g of groups ?? []) {
+    const b = gbounds[g.id];
+    if (!b) continue;
+    if (x < b.x || x > b.x + b.w || y < b.y || y > b.y + b.h) continue;
+    const bar = barBounds[g.id];
+    const barBottom = bar ? bar.y + bar.h : b.y + 34;
+    if (y <= barBottom) {
+      let index = g.tabs.length;
+      let lineX = null;
+      for (let i = 0; i < g.tabs.length; i++) {
+        const tb = tabBounds[g.tabs[i]];
+        if (!tb) continue;
+        if (x < tb.x + tb.w / 2) { index = i; lineX = tb.x - 2; break; }
+      }
+      if (lineX === null) {
+        const last = g.tabs.length ? tabBounds[g.tabs[g.tabs.length - 1]] : null;
+        lineX = last ? last.x + last.w + 2 : b.x + 6;
+      }
+      return { groupId: g.id, mode: "tab", index, lineX };
+    }
+    if (g.id === drag?.fromGroupId && g.tabs.length <= 1) return null;
+    const side = x < b.x + b.w / 2 ? "left" : "right";
+    return { groupId: g.id, mode: "split", side };
+  }
+  return null;
+}
+
+/** All non-overlapping occurrences of `query` in `text`, as [{start, end}]
+ *  UTF-16 offsets. Plain substring search, case-insensitive unless
+ *  options.caseSensitive. Empty query matches nothing. */
+export function findMatches(text, query, options = {}) {
+  const s = String(text ?? "");
+  const q = String(query ?? "");
+  if (!q) return [];
+  const hay = options.caseSensitive ? s : s.toLowerCase();
+  const needle = options.caseSensitive ? q : q.toLowerCase();
+  const out = [];
+  let from = 0;
+  for (;;) {
+    const i = hay.indexOf(needle, from);
+    if (i < 0) break;
+    out.push({ start: i, end: i + needle.length });
+    from = i + needle.length;
+  }
+  return out;
+}
+
+/** Index of the first match starting at or after `pos`, wrapping to 0 when
+ *  none is; -1 for an empty match list. */
+export function findIndexFrom(matches, pos) {
+  const list = matches ?? [];
+  if (!list.length) return -1;
+  const index = list.findIndex((m) => m.start >= pos);
+  return index < 0 ? 0 : index;
 }
 
 /** Forward-slash Windows paths (drive letter or UNC) become backslash paths.

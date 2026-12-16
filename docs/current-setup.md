@@ -13,7 +13,7 @@
 - 布局：`main-equalize`（`main-equalize-style-only` 是纯样式模板，本机未启用）。
 - 主题：`vercel-soft`；`settings.json` 的 `appearance` 为 `dark`。
 - 侧栏：布局声明 `268px`；本机点击状态 `sidebar.collapsed=true`，实际折叠为 `44px`（`shared.json` 的 `sidebar.width=268`）。
-- 编辑器 panel：布局声明 `520px`（`min 280` / `max 900`）；本机点击状态为 `1010px`。
+- 编辑器 panel：布局声明 `520px`（`min 280` / `max 100000`，放宽容纳全屏）；本机点击状态为 `1010px`。
 - 背景图：本机为 `backgrounds/wallpaper-1795671230290.jpg`；仓库用 `backgrounds/wallpaper.jpg` 占位。
 - 三层透图：`terminal_opacity=0.65`；pane 卡片 `#1111111a`（约 10%）；`work-body` 遮罩 `#000000a6`（65%）。
 - 弹窗底色不透明：`surface=#161616`、`popover=#1a1a1a`、`raised=#1f1f1f`；只有 `chrome=#0c0c0ca6` 跟随透图。

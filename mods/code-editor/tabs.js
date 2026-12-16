@@ -31,22 +31,30 @@ function closeButton(ctx, i, t) {
 
 export function renderTabs(ctx) {
   const t = theme(), tabs = ctx.tabs ?? [];
+  const key = ctx.key ?? "0";
   // CONTRACT-BUG: §8.2 要求脏页签第一次点 × 变「确认」、2 秒后还原，
   // 但冻结的 ctx 没有“待确认”状态字段，× 的文案只能由 main.js 的 onClose 逻辑决定。
-  return h_flex().id("code-editor-tabs").w_full().min_w(0).h(34).flex_none().px(6).gap(2).items_center()
+  return h_flex().id(`code-editor-tabs-${key}`).w_full().min_w(0).h(34).flex_none().px(6).gap(2).items_center()
     .bg(t.chrome).border_b(1).border_color(t.border).overflow_x_scrollbar()
+    // 每个分栏的页签条各自上报自己的窗口坐标，拖拽时据此判断落点。
+    .on_window_mouse_move((e) => ctx.onMove?.(e))
     .children(tabs.map((tab, i) => {
       const on = i === ctx.active;
-      // 宽度固定：1px 边框始终存在（未选中用全透明色），尾部三个槽位（脏标记、文件名、
+      // 宽度固定：1px 边框始终存在（未选中也画全色边框，避免无边界的漂浮感），尾部三个槽位（脏标记、文件名、
       // 关闭）在任何状态下都挂载。切换选中/悬停/脏标记时元素结构与宽度不变，页签条不抖动。
+      // 三态层次：未选中 = 边框；悬停 = 边框 + hover 底色；选中 = 边框 + raised 底色 + 亮字。
       return h_flex().id(`ce-tab-${tab.path}`).h(28).flex_none().min_w(90).max_w(220).px(9).gap(6).items_center()
-        .rounded(6).border_1().border_color(on ? t.border : "#00000000").text_size(12.5).cursor_pointer()
+        .rounded(6).border_1().border_color(t.border).text_size(12.5).cursor_pointer()
         .bg(on ? t.raised : t.chrome).text_color(on ? t.foreground : t.muted)
+        .when(ctx.draggingPath === tab.path, el => el.opacity(0.45))
         .hover(s => s.bg(t.hover))
         .tooltip(tab.path)
         .on_hover((over, cx) => setHover(tab.path, over, cx))
         // 事件 cx：render 捕获的 cx 渲染后即失效。
         .on_click((_e, cx) => ctx.onSelect(i, cx))
+        // 左键按下只记录拖拽候选；移动超过阈值后由窗口级 mouse-move 接管，松手在 main.js 里落位。
+        .on_mouse_down("left", (e, cx) => ctx.onDragStart?.(i, e, cx))
+        .on_window_mouse_move((e) => ctx.onTabMove?.(tab.path, e))
         .on_mouse_down("middle", (_e, cx) => { cx.stop_propagation(); ctx.onClose(i, cx); })
         // 右键把页签序号交给 main.js，由它打开 ce-tab-menu。
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); ctx.onContext(i, cx); })

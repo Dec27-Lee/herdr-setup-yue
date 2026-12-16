@@ -28,9 +28,18 @@ eq(langFor("src/App.tsx"), "js", "langFor maps tsx to js");
 eq(langFor("a.toml"), "yaml", "langFor maps toml to yaml");
 eq(langFor("a.jsonc"), "json", "langFor maps jsonc to json");
 eq(langFor("App.vue"), "html", "langFor maps vue to html");
+eq(langFor("a.mdx"), "markdown", "langFor maps mdx to markdown");
+eq(langFor("a.scss"), "css", "langFor maps scss to css");
+eq(langFor("a.psm1"), "ps1", "langFor maps psm1 to ps1");
+eq(langFor("a.zsh"), "bash", "langFor maps zsh to bash");
+eq(langFor("a.ini"), "properties", "langFor maps ini to properties");
+eq(langFor("a.kt"), "js", "langFor falls back kt to js");
+eq(langFor("Makefile"), "makefile", "langFor maps Makefile by name");
+eq(langFor(".env"), "properties", "langFor maps .env to properties");
+eq(langFor("README"), "txt", "langFor leaves unknown extension-less names as txt");
 eq(langFor("README.md"), "md", "langFor keeps md");
 eq(langFor("src/main.py"), "py", "langFor keeps py");
-eq(langFor("Makefile"), "txt", "langFor has no extension -> txt");
+eq(langFor("LICENSE"), "txt", "langFor has no extension -> txt");
 eq(langFor(".gitignore"), "txt", "langFor dotfile without extension -> txt");
 
 // lineOffset: 1-based line starts, clamped at both ends.
@@ -133,5 +142,80 @@ eq(pr.pending, null, "panelStep drops an expired pending state");
 pr = panelStep(panelState({ space: "sp-a", seen: true, mem: { "sp-a": true } }), true, null, 0);
 eq(pr.action, null, "panelStep needs a shown space");
 eq(pr.space, "sp-a", "panelStep keeps the last space without a shown one");
+
+// dropTarget: VS Code style tab drag landing (tab bar insert vs editor-area split).
+import { dropTarget } from "../pure.js";
+
+const groups2 = [
+  { id: 1, tabs: ["a.md", "b.md"] },
+  { id: 2, tabs: ["c.md"] },
+];
+// Two groups side by side: group 1 [x 100..500], group 2 [x 500..900]; both start at y 50.
+// Tab bar occupies the top 34px.
+const bounds2 = {
+  groups: { 1: { x: 100, y: 50, w: 400, h: 600 }, 2: { x: 500, y: 50, w: 400, h: 600 } },
+  tabBar: { 1: { x: 100, y: 50, w: 400, h: 34 }, 2: { x: 500, y: 50, w: 400, h: 34 } },
+  tabs: {
+    "a.md": { x: 106, y: 53, w: 100, h: 28 },
+    "b.md": { x: 208, y: 53, w: 100, h: 28 },
+    "c.md": { x: 506, y: 53, w: 100, h: 28 },
+  },
+};
+const drag = { fromGroupId: 1 };
+
+// Pointer outside any group: no target.
+eq(dropTarget(groups2, bounds2, 50, 50, drag), null, "dropTarget outside groups -> null");
+
+// Editor area: left half splits left, right half splits right.
+eq(dropTarget(groups2, bounds2, 200, 300, drag).mode, "split", "dropTarget editor area -> split");
+eq(dropTarget(groups2, bounds2, 200, 300, drag).side, "left", "dropTarget left half -> split left");
+eq(dropTarget(groups2, bounds2, 450, 300, drag).side, "right", "dropTarget right half -> split right");
+eq(dropTarget(groups2, bounds2, 850, 300, drag).groupId, 2, "dropTarget split targets the hovered group");
+
+// Tab bar: insert before the tab whose right half the pointer is on, line drawn before it.
+let hit = dropTarget(groups2, bounds2, 110, 60, drag);
+eq(hit.mode, "tab", "dropTarget tab bar -> tab mode");
+eq(hit.index, 0, "dropTarget before first tab center -> insert at 0");
+eq(hit.lineX, 104, "dropTarget insertion line sits before the tab");
+hit = dropTarget(groups2, bounds2, 200, 60, drag);
+eq(hit.index, 1, "dropTarget past a.md center -> insert at 1");
+eq(hit.lineX, 206, "dropTarget insertion line before b.md");
+hit = dropTarget(groups2, bounds2, 290, 60, drag);
+eq(hit.index, 2, "dropTarget past last tab center -> append");
+eq(hit.lineX, 310, "dropTarget append line after last tab");
+hit = dropTarget(groups2, bounds2, 520, 60, drag);
+eq(hit.groupId, 2, "dropTarget tab bar of the other group");
+eq(hit.index, 0, "dropTarget other group insert at 0");
+
+// Other group's editor area: always splits on the hovered half.
+eq(dropTarget(groups2, bounds2, 600, 300, { fromGroupId: 1 }).groupId, 2, "dropTarget other group split");
+eq(dropTarget(groups2, bounds2, 600, 300, { fromGroupId: 1 }).side, "left", "dropTarget other group left half");
+
+// A lone tab of a single group dropped on its own editor area is a no-op...
+const oneGroup = [{ id: 1, tabs: ["a.md"] }];
+const bounds1 = { groups: { 1: bounds2.groups[1] }, tabBar: { 1: bounds2.tabBar[1] }, tabs: { "a.md": bounds2.tabs["a.md"] } };
+eq(dropTarget(oneGroup, bounds1, 200, 300, { fromGroupId: 1 }), null,
+  "dropTarget lone tab on own editor area -> null");
+// ...but its own tab bar still works (a no-op reorder, line shown).
+eq(dropTarget(oneGroup, bounds1, 150, 60, { fromGroupId: 1 }).mode, "tab",
+  "dropTarget lone tab on own tab bar still shows an insert line");
+// Without recorded tab-bar bounds the top 34px is assumed to be the tab bar.
+const boundsNoBar = { groups: bounds2.groups, tabs: bounds2.tabs };
+eq(dropTarget(groups2, boundsNoBar, 110, 60, drag).mode, "tab", "dropTarget falls back to a 34px tab bar");
+eq(dropTarget(groups2, boundsNoBar, 110, 200, drag).mode, "split", "dropTarget below the fallback bar splits");
+
+// findMatches / findIndexFrom: in-file find state machine.
+import { findIndexFrom, findMatches } from "../pure.js";
+const fm = (text, query, caseSensitive) => findMatches(text, query, { caseSensitive }).map((m) => `${m.start}-${m.end}`).join(",");
+eq(fm("abc ABC abc", "abc"), "0-3,4-7,8-11", "findMatches is case-insensitive by default");
+eq(fm("abc ABC abc", "abc", true), "0-3,8-11", "findMatches caseSensitive skips different case");
+eq(fm("aaaa", "aa"), "0-2,2-4", "findMatches is non-overlapping");
+eq(fm("hello world", ""), "", "findMatches empty query returns nothing");
+eq(fm("hello", "zzz"), "", "findMatches no hit returns nothing");
+eq(fm("a\nb\nab", "ab"), "4-6", "findMatches spans the whole text including newlines");
+eq(findIndexFrom([{ start: 0, end: 3 }, { start: 8, end: 11 }], 5), 1, "findIndexFrom picks the first match at/after pos");
+eq(findIndexFrom([{ start: 0, end: 3 }, { start: 8, end: 11 }], 8), 1, "findIndexFrom includes a match starting exactly at pos");
+eq(findIndexFrom([{ start: 0, end: 3 }, { start: 8, end: 11 }], 99), 0, "findIndexFrom wraps to the first match");
+eq(findIndexFrom([], 0), -1, "findIndexFrom empty list is -1");
 
 console.log(`ALL PASS ${count}`);

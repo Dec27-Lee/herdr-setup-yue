@@ -1,14 +1,14 @@
 // code-editor 的 View：状态机、布局装配、保存/冲突/外部变更。
 // 数据在 shared("code-editor.state")，localStorage 只是重启镜像；EditorState 只在事件/回调里创建。
-import { View, div } from "gpui-kit";
+import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";
 import { writeFile } from "fs/promises";
 import {
-  appHome, checking, closeOverlay, focused, home, layout, notify, openOverlay, panes, props, run,
-  setShared, shared, spaces, theme, watchFolder, window,
+  appHome, checking, closeOverlay, focused, home, layout, notify, openOverlay, panes, pickFiles, props, run,
+  setShared, settings, shared, spaces, theme, watchFolder, window,
 } from "herdr";
 import * as io from "./io.js";
-import { fuzzyScore, isMarkdown, lineOffset, panelStep, toPosix } from "./pure.js";
+import { dropTarget, findIndexFrom, findMatches, fuzzyScore, isMarkdown, lineOffset, panelStep, toNative, toPosix } from "./pure.js";
 import { renderTree, rowIndex } from "./tree.js";
 import { renderTabs } from "./tabs.js";
 import { createEditor, renderEditor } from "./editorpane.js";
@@ -22,8 +22,23 @@ const PANEL_KEY = "code-editor.panels";
 const PANEL_STORE = "code-editor.panels.v1";
 const MAX_DRAFT = 400000;
 const DEFAULT_TREE_WIDTH = 240;
+// 标题栏/工具栏的图标（svg 路径相对 appHome）。
+const ICON_EXPAND = "mods/code-editor/expand.svg";
+const ICON_RESTORE = "mods/code-editor/restore.svg";
+const ICON_COLLAPSE = "mods/code-editor/collapse.svg";
+const ICON_REFRESH = "mods/code-editor/refresh.svg";
+const ICON_SEARCH = "mods/code-editor/search.svg";
+const ICON_OPEN = "mods/code-editor/open.svg";
 
 const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
+// 给 #rrggbb 拼 alpha 后缀（#rrggbbaa）；非 6 位 hex 原样返回。
+function withAlpha(c, aa) {
+  return typeof c === "string" && /^#[0-9a-fA-F]{6}$/.test(c) ? c + aa : c;
+}
+// 窗口事件坐标是窗口物理像素，布局 px 是 zoom 1 下的逻辑像素：两者换算除以 zoom。
+function zoomOf() {
+  try { return Number(settings()?.zoom) || 1; } catch { return 1; }
+}
 const isAbsolutePath = (p) => /^[A-Za-z]:[\\/]/.test(p) || /^[A-Za-z]:$/.test(p) || String(p).startsWith("/");
 
 function baseName(path) {
@@ -122,8 +137,24 @@ export default class CodeEditor extends View {
     this.space = saved.space;
     this.root = saved.root;
     this.on = saved.on;
-    this.tabs = saved.tabs;
-    this.active = saved.tabs.length ? clamp(saved.active, 0, saved.tabs.length - 1) : -1;
+    // 分栏：每个 group 有自己的页签列表、当前页签与编辑器（EditorState），按数组顺序横向排布。
+    // 文件级状态（drafts / dirty / expected / diskTexts ...）仍按 rel 存在实例级；同一文件只开在一个分组里。
+    this.nextGroupId = 1;
+    this.groups = saved.groups.map((sg) => this.makeGroup(sg.tabs, sg.active));
+    if (!this.groups.length) this.groups.push(this.makeGroup());
+    this.activeGroup = this.groups[clamp(saved.activeGroup ?? 0, 0, this.groups.length - 1)].id;
+    // 兼容既有代码：this.tabs / this.active / this.editor / this.editorRel / this.status
+    // 都读写当前 active group 的字段；针对其他分组的操作显式用 group 对象和 g.* 字段。
+    const bind = (name, key) => Object.defineProperty(this, name, {
+      configurable: true,
+      get: () => this.activeGroupObj()[key],
+      set: (value) => { this.activeGroupObj()[key] = value; },
+    });
+    bind("tabs", "tabs");
+    bind("active", "active");
+    bind("editor", "editor");
+    bind("editorRel", "editorRel");
+    bind("status", "status");
     this.treeWidth = saved.treeWidth;
     this.drafts = { ...saved.drafts };
     this.dirty = new Set(Object.keys(this.drafts));
@@ -148,9 +179,6 @@ export default class CodeEditor extends View {
     this.treeEpoch = 0;
     this.limited = false;
     this.error = null;
-    this.editor = null;
-    this.editorRel = null;
-    this.status = { kind: "clean" };
     this.quickInput = null;
     this.quickOpen = false;
     this.quickQuery = "";
@@ -158,9 +186,26 @@ export default class CodeEditor extends View {
     this.quickIndex = 0;
     this.quickFiles = null;
     this.quickLoading = false;
+    // 键盘焦点所在的区域：Ctrl+F 在文件树里触发快速打开，在文件区里触发文件内查找/替换。
+    this.focusArea = "editor";
+    // 指针最近悬停的区域（tree / editor）：点文件树后打开文件会把键盘焦点交给编辑器，
+    // 按指针所在区域分流 Ctrl+F 更符合“在文件树里按”的直觉。
+    this.hoverArea = null;
+    this.findInput = null;
+    this.replaceInput = null;
+    this.find = {
+      open: false, replaceOpen: false, query: "", replacement: "", caseSensitive: false,
+      matches: [], index: -1, input: null, replaceInput: null,
+    };
     this.closeConfirm = null;
     this.othersConfirm = null;
     this.drag = null;
+    // 页签拖拽（移动到其他分组 / 拆分新分组）与各分组、页签条、单页签的窗口坐标 bounds。
+    this.tabDrag = null;
+    this.groupBounds = {};
+    this.tabBarBounds = {};
+    this.tabBounds = {};
+    this.rootBounds = null;
     this.watch = null;
     this.watchRoot = null;
     this.persistTimer = false;
@@ -179,13 +224,36 @@ export default class CodeEditor extends View {
       return;
     }
 
+    // gpui-base 的编辑器/输入框自己消费了 ctrl-f（Emacs 风格的向右移光标）等按键，
+    // 根元素的 on_key_down 收不到它们。改用 GPUI 的 key binding + action：
+    // 只在带 key_context 的编辑器/输入控件获得焦点时匹配，不影响终端和其他 mod。
+    // 编辑器自身也声明了上下文（Editor/TextInput/Input），同一 chord 的命中会按上下文
+    // 具体度取舍；这里同时注册“CodeEditor && 编辑器上下文”的更具体绑定，压过内置的
+    // ctrl-f / ctrl-h，并保留纯 CodeEditor 作为兜底。
+    try {
+      const contexts = ["CodeEditor && Editor", "CodeEditor && TextInput", "CodeEditor && Input", "CodeEditor"];
+      const bindings = [];
+      for (const context of contexts) {
+        bindings.push(
+          { keystroke: "ctrl-f", action: "code-editor-find", context },
+          { keystroke: "ctrl-h", action: "code-editor-replace", context },
+          { keystroke: "ctrl-p", action: "code-editor-quick-open", context },
+          { keystroke: "ctrl-s", action: "code-editor-save", context },
+          { keystroke: "ctrl-w", action: "code-editor-close-tab", context },
+        );
+      }
+      cx.bind_keys(bindings);
+    } catch {}
+
     // 把上次退出时的页签/草稿登记为该 workspace 的初始缓存，重启后切走再切回也能还原。
-    if (this.root && this.tabs.length) {
+    if (this.root && this.allTabs().length) {
       const key = this.workspaceKey();
       if (key) this.workspaceCache.set(key, this.snapshot());
     }
     this.refreshIfDue(cx);
-    if (this.tabs.length && this.active >= 0) this.restoreActive(cx);
+    for (const g of this.groups) {
+      if (g.tabs.length && g.active >= 0) this.restoreActiveInGroup(g, cx);
+    }
     if (this.root && this.on == null && this.entries.size === 0 && !this.loading) this.loadRoot(cx);
     cx.timer.every(400, (cx) => {
       this.refreshIfDue(cx);
@@ -208,7 +276,7 @@ export default class CodeEditor extends View {
 
   loadState() {
     const empty = {
-      v: 1, space: null, root: null, on: null, tabs: [], active: -1,
+      v: 1, space: null, root: null, on: null, groups: [{ tabs: [], active: -1 }], activeGroup: 0,
       drafts: {}, treeWidth: DEFAULT_TREE_WIDTH, lastRequest: 0,
     };
     let s = null;
@@ -220,8 +288,8 @@ export default class CodeEditor extends View {
       } catch {}
     }
     if (!s || typeof s !== "object" || s.v !== 1) return empty;
-    const tabs = Array.isArray(s.tabs)
-      ? s.tabs.filter((t) => t && typeof t.path === "string")
+    const parseTabs = (list) => Array.isArray(list)
+      ? list.filter((t) => t && typeof t.path === "string")
         .map((t) => ({
           path: toPosix(t.path),
           line: t.line ?? null,
@@ -229,6 +297,23 @@ export default class CodeEditor extends View {
           mode: t.mode === "preview" ? "preview" : "source",
         }))
       : [];
+    const clampActive = (tabs, active) => tabs.length ? clamp(Number.isInteger(active) ? active : 0, 0, tabs.length - 1) : -1;
+    // 旧格式只有一个页签组：tabs / active 平铺在顶层；新格式存 groups（每个分组一组 tabs + active）。
+    const rawGroups = Array.isArray(s.groups) && s.groups.length
+      ? s.groups.map((sg) => ({ tabs: parseTabs(sg?.tabs), active: sg?.active }))
+      : [{ tabs: parseTabs(s.tabs), active: s.active }];
+    // 同一文件只允许出现在一个分组里（防御旧数据或手改数据）。
+    const seen = new Set();
+    const groups = [];
+    for (const rg of rawGroups) {
+      const tabs = rg.tabs.filter((t) => {
+        if (seen.has(t.path)) return false;
+        seen.add(t.path);
+        return true;
+      });
+      if (tabs.length) groups.push({ tabs, active: clampActive(tabs, rg.active) });
+    }
+    if (!groups.length) groups.push({ tabs: [], active: -1 });
     const drafts = {};
     if (s.drafts && typeof s.drafts === "object") {
       for (const [key, value] of Object.entries(s.drafts)) {
@@ -240,8 +325,8 @@ export default class CodeEditor extends View {
       space: s.space ?? null,
       root: s.root ? toPosix(s.root) : null,
       on: s.on ?? null,
-      tabs,
-      active: tabs.length ? clamp(Number.isInteger(s.active) ? s.active : 0, 0, tabs.length - 1) : -1,
+      groups,
+      activeGroup: clamp(Number.isInteger(s.activeGroup) ? s.activeGroup : 0, 0, groups.length - 1),
       drafts,
       treeWidth: clamp(Number(s.treeWidth) || DEFAULT_TREE_WIDTH, 160, 520),
       lastRequest: Number(s.lastRequest) || 0,
@@ -259,13 +344,16 @@ export default class CodeEditor extends View {
       space: this.space ?? null,
       root: this.root ? toPosix(this.root) : null,
       on: this.on ?? null,
-      tabs: this.tabs.map((t) => ({
-        path: toPosix(t.path),
-        line: t.line ?? null,
-        column: t.column ?? null,
-        mode: t.mode === "preview" ? "preview" : "source",
+      groups: this.groups.map((g) => ({
+        tabs: g.tabs.map((t) => ({
+          path: toPosix(t.path),
+          line: t.line ?? null,
+          column: t.column ?? null,
+          mode: t.mode === "preview" ? "preview" : "source",
+        })),
+        active: g.active,
       })),
-      active: this.active,
+      activeGroup: Math.max(0, this.groups.findIndex((g) => g.id === this.activeGroup)),
       drafts,
       treeWidth: Math.round(this.treeWidth),
       lastRequest: this.lastRequest,
@@ -273,6 +361,88 @@ export default class CodeEditor extends View {
     this.state = state;
     try { setShared(STATE_KEY, state); } catch {}
     try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); } catch {}
+  }
+
+  // —— 分栏 (group) 基础设施 ——
+  // 一个 group = 一个页签条 + 一个编辑区；groups 数组顺序就是窗口里从左到右的顺序。
+  makeGroup(tabs = [], active = -1) {
+    const list = Array.isArray(tabs) ? tabs : [];
+    return {
+      id: this.nextGroupId++,
+      tabs: list,
+      active: list.length ? clamp(active, 0, list.length - 1) : -1,
+      editor: null,
+      editorRel: null,
+      status: { kind: "clean" },
+    };
+  }
+
+  activeGroupObj() {
+    return this.groups.find((g) => g.id === this.activeGroup) ?? this.groups[0];
+  }
+
+  groupById(id) {
+    return this.groups.find((g) => g.id === id) ?? null;
+  }
+
+  allTabs() {
+    return this.groups.flatMap((g) => g.tabs);
+  }
+
+  findTab(path) {
+    for (const g of this.groups) {
+      const index = g.tabs.findIndex((t) => t.path === path);
+      if (index >= 0) return { g, index };
+    }
+    return null;
+  }
+
+  groupByEditor(editor) {
+    return this.groups.find((g) => g.editor === editor) ?? null;
+  }
+
+  groupShowing(rel) {
+    return this.groups.find((g) => g.editorRel === rel) ?? null;
+  }
+
+  setActiveGroup(id, cx) {
+    if (this.activeGroup === id) return;
+    if (!this.groupById(id)) return;
+    if (this.find?.open) this.closeFind(cx, false);
+    this.activeGroup = id;
+    this.schedulePersist(cx);
+    cx.notify();
+  }
+
+  focusGroupEditor(g) {
+    if (g.id !== this.activeGroup) return;
+    if (g.editor) { try { g.editor.focus(); } catch {} }
+    else { try { this.handle.focus(); } catch {} }
+  }
+
+  // 空分组：只剩一个分组时保留它（显示空状态）；否则移除，并把 activeGroup 挪到相邻分组。
+  pruneGroups(cx) {
+    if (this.groups.length <= 1) return;
+    const before = this.groups.indexOf(this.activeGroupObj());
+    this.groups = this.groups.filter((g) => g.tabs.length > 0);
+    if (!this.groups.length) this.groups.push(this.makeGroup());
+    if (!this.groupById(this.activeGroup)) {
+      const next = this.groups[Math.min(Math.max(before, 0), this.groups.length - 1)];
+      this.activeGroup = next.id;
+      if (next.tabs.length && !next.editor) this.activateInGroup(next, next.active, cx);
+      if (next.editor) { try { next.editor.focus(); } catch {} }
+      else { try { this.handle.focus(); } catch {} }
+    }
+  }
+
+  forgetFile(rel) {
+    this.dirty.delete(rel);
+    delete this.drafts[rel];
+    this.expected.delete(rel);
+    this.diskTexts.delete(rel);
+    this.cursors.delete(rel);
+    this.conflicts.delete(rel);
+    this.truncated.delete(rel);
   }
 
   loadPanelMem() {
@@ -319,7 +489,7 @@ export default class CodeEditor extends View {
     const nextRoot = cwd ?? (loc.folder ? toPosix(loc.folder) : null);
     if (space === this.space && nextRoot === this.root && on === this.on) return;
     // 更新字段前先保存旧 workspace 的快照（key 还是旧 space/root）。
-    this.releaseEditor();
+    this.releaseAllEditors();
     this.saveWorkspace();
     this.space = space;
     this.root = nextRoot;
@@ -361,8 +531,8 @@ export default class CodeEditor extends View {
       marks: this.marks,
       limited: this.limited,
       error: this.error,
-      tabs: this.tabs.map((tab) => ({ ...tab })),
-      active: this.active,
+      groups: this.groups.map((g) => ({ tabs: g.tabs.map((tab) => ({ ...tab })), active: g.active })),
+      activeGroup: Math.max(0, this.groups.findIndex((g) => g.id === this.activeGroup)),
       drafts: { ...this.drafts },
       diskTexts: new Map(this.diskTexts),
       cursors: new Map(this.cursors),
@@ -388,21 +558,16 @@ export default class CodeEditor extends View {
     const key = this.workspaceKey();
     const snap = key ? this.workspaceCache.get(key) : null;
     if (!snap) return false;
-    this.tabs = snap.tabs.map((tab) => ({ ...tab }));
-    this.active = this.tabs.length ? clamp(snap.active, 0, this.tabs.length - 1) : -1;
+    this.groups = snap.groups.map((sg) => this.makeGroup(sg.tabs.map((tab) => ({ ...tab })), sg.active));
+    if (!this.groups.length) this.groups.push(this.makeGroup());
+    this.activeGroup = this.groups[clamp(snap.activeGroup ?? 0, 0, this.groups.length - 1)].id;
     this.drafts = { ...snap.drafts };
     this.dirty = new Set(Object.keys(this.drafts));
     this.diskTexts = new Map(snap.diskTexts);
     this.cursors = new Map(snap.cursors);
-    const rel = this.activeRel();
-    const disk = rel ? this.diskTexts.get(rel) : undefined;
-    if (rel && disk !== undefined) {
-      // 已读过的文件直接用缓存文本立即显示，不必等磁盘读取。
-      this.createEditorFor(rel, disk);
-      if (!this.expected.has(rel)) this.expected.set(rel, disk);
-      this.status = this.dirty.has(rel) ? { kind: "dirty" } : { kind: "clean" };
-    } else if (rel) {
-      this.restoreActive(cx);
+    // 每个分组恢复自己的当前页签（已读过的文件直接用缓存文本立即显示，其余异步读盘）。
+    for (const g of this.groups) {
+      if (g.tabs.length && g.active >= 0) this.restoreActiveInGroup(g, cx);
     }
     // 整行集合在同一帧内从 A 换成 B 时，GPUI 会按位置配对旧/新行并拒绝重渲染
     // （“on_mouse_up handlers changed”）。行容器的 id 带 epoch（见 tree.js），
@@ -417,9 +582,15 @@ export default class CodeEditor extends View {
   }
 
   resetWorkspace(cx) {
-    this.releaseEditor();
-    this.tabs = [];
-    this.active = -1;
+    if (this.find?.open) this.closeFind(cx, false);
+    this.releaseAllEditors();
+    this.groups = [this.makeGroup()];
+    this.activeGroup = this.groups[0].id;
+    this.tabDrag = null;
+    this.groupBounds = {};
+    this.tabBarBounds = {};
+    this.tabBounds = {};
+    this.rootBounds = null;
     this.drafts = {};
     this.dirty.clear();
     this.expected.clear();
@@ -436,7 +607,6 @@ export default class CodeEditor extends View {
     this.rootLoaded = false;
     this.limited = false;
     this.error = null;
-    this.status = { kind: "clean" };
     this.closeConfirm = null;
     this.othersConfirm = null;
     this.quickOpen = false;
@@ -558,112 +728,184 @@ export default class CodeEditor extends View {
     return this.tabs[this.active]?.path ?? null;
   }
 
-  releaseEditor() {
-    if (this.editor) {
-      const rel = this.editorRel;
+  releaseGroupEditor(g) {
+    if (!g) return;
+    const editor = g.editor;
+    const rel = g.editorRel;
+    if (editor) {
       try {
-        if (rel) this.cursors.set(rel, this.editor.selected_range().start);
+        if (rel) this.cursors.set(rel, editor.selected_range().start);
         if (rel && (this.dirty.has(rel) || this.drafts[rel] !== undefined)) {
-          const value = this.editor.value();
+          const value = editor.value();
           this.drafts[rel] = value.length > MAX_DRAFT ? value.slice(0, MAX_DRAFT) : value;
         }
       } catch {}
-      try { this.editor.release(); } catch {}
+      try { editor.release(); } catch {}
     }
-    this.editor = null;
-    this.editorRel = null;
+    g.editor = null;
+    g.editorRel = null;
   }
 
-  createEditorFor(rel, diskText) {
-    this.releaseEditor();
+  releaseAllEditors() {
+    for (const g of this.groups) this.releaseGroupEditor(g);
+  }
+
+  // 为分组 g 的当前页签创建 EditorState（会先释放 g 原有的编辑器）。
+  createGroupEditor(g, rel, diskText) {
+    this.releaseGroupEditor(g);
     let text = this.drafts[rel] ?? diskText ?? "";
     if (text.length > MAX_DRAFT) {
       text = text.slice(0, MAX_DRAFT);
       this.truncated.add(rel);
-      this.status = { kind: "error", message: "文件过大，已截断，无法保存" };
+      g.status = { kind: "error", message: "文件过大，已截断，无法保存" };
     } else {
       this.truncated.delete(rel);
     }
-    this.editor = createEditor(text, rel);
-    this.editorRel = rel;
+    const editor = createEditor(text, rel);
+    g.editor = editor;
+    g.editorRel = rel;
     const cursor = this.cursors.get(rel);
     if (cursor != null) {
       try {
-        const offset = clamp(cursor, 0, this.editor.value().length);
-        this.editor.set_selected_range({ start: offset, end: offset });
+        const offset = clamp(cursor, 0, editor.value().length);
+        editor.set_selected_range({ start: offset, end: offset });
       } catch {}
     }
-    this.editor.on("change", (_event, cx) => this.onEditorChange(rel, cx));
+    editor.on("change", (_event, cx) => this.onEditorChange(rel, editor, cx));
+    // 键盘焦点落到哪个分栏的编辑器，哪个分栏就是 active group（Ctrl+S 等快捷键按它路由）。
+    // 编辑器可能被拖到别的分组（attachTab 转移 EditorState），所以这里按对象反查当前所在分组。
+    editor.on("focus", (_event, cx) => {
+      this.focusArea = "editor";
+      const owner = this.groupByEditor(editor);
+      if (!owner) return;
+      if (this.activeGroup !== owner.id) {
+        if (this.find?.open) this.closeFind(cx, false);
+        this.activeGroup = owner.id;
+        this.schedulePersist(cx);
+        cx.notify();
+      }
+    });
   }
 
-  onEditorChange(rel, cx) {
-    const wasDirty = this.dirty.has(rel);
-    this.dirty.add(rel);
-    try {
-      const value = this.editor.value();
-      this.drafts[rel] = value.length > MAX_DRAFT ? value.slice(0, MAX_DRAFT) : value;
-    } catch {}
-    if (!wasDirty) this.status = { kind: "dirty" };
+  createEditorFor(rel, diskText) {
+    this.createGroupEditor(this.activeGroupObj(), rel, diskText);
+  }
+
+  onEditorChange(rel, editor, cx) {
+    let value = null;
+    try { value = editor.value(); } catch {}
+    const g = this.groupByEditor(editor) ?? this.activeGroupObj();
+    // 撤销/编辑回到磁盘版本时不再是未保存状态：清掉 dirty 与草稿，保存按钮随之消失。
+    const base = this.expected.get(rel) ?? this.diskTexts.get(rel);
+    const backToDisk = value != null && base !== undefined && value === base;
+    const wasDirty = this.dirty.has(rel) || this.drafts[rel] !== undefined;
+    if (backToDisk) {
+      this.dirty.delete(rel);
+      delete this.drafts[rel];
+      if (wasDirty) {
+        g.status = this.conflicts.has(rel)
+          ? { kind: "conflict", message: "外部已修改，未保存；请选择重新加载或覆盖保存" }
+          : { kind: "clean" };
+      }
+    } else {
+      this.dirty.add(rel);
+      if (value != null) this.drafts[rel] = value.length > MAX_DRAFT ? value.slice(0, MAX_DRAFT) : value;
+      if (!wasDirty) g.status = { kind: "dirty" };
+    }
+    // 查找条打开时，编辑文本后同步刷新匹配列表（不改变编辑器选区）。
+    if (this.find?.open && editor === this.editor) {
+      try {
+        const f = this.find;
+        f.matches = findMatches(value ?? "", f.query, { caseSensitive: f.caseSensitive });
+        f.index = f.matches.length ? findIndexFrom(f.matches, editor.selected_range().start) : -1;
+      } catch {}
+    }
     this.schedulePersist(cx);
     cx.notify();
   }
 
-  async restoreActive(cx) {
-    const rel = this.activeRel();
-    if (!rel || this.on) return;
-    const root = this.rootFor(rel);
-    const read = await io.readText(root, rel);
-    if (this.activeRel() !== rel) return;
-    if (read.error) {
-      this.status = { kind: "error", message: read.error };
-      cx.notify();
-      return;
-    }
-    this.diskTexts.set(rel, read.text);
-    if (!this.expected.has(rel)) this.expected.set(rel, read.text);
-    this.createEditorFor(rel, read.text);
-    this.status = this.conflicts.has(rel)
+  statusAfterLoad(g, rel) {
+    g.status = this.conflicts.has(rel)
       ? { kind: "conflict", message: "外部已修改，未保存；请选择重新加载或覆盖保存" }
       : { kind: this.dirty.has(rel) ? "dirty" : "clean" };
-    cx.notify();
   }
 
-  activate(index, cx) {
-    if (index < 0 || index >= this.tabs.length) return;
-    if (index === this.active && this.editor) return;
-    this.releaseEditor();
-    this.active = index;
-    const rel = this.tabs[index].path;
+  // 恢复分组 g 当前页签的编辑器：有已读缓存直接同步建，否则异步读盘。
+  restoreActiveInGroup(g, cx) {
+    const rel = g.tabs[g.active]?.path ?? null;
+    if (!rel || this.on) return;
     const disk = this.diskTexts.get(rel);
     if (disk !== undefined) {
-      this.createEditorFor(rel, disk);
-      this.status = this.conflicts.has(rel)
-        ? { kind: "conflict", message: "外部已修改，未保存；请选择重新加载或覆盖保存" }
-        : { kind: this.dirty.has(rel) ? "dirty" : "clean" };
-      this.persistState();
-      if (this.editor) this.editor.focus();
-      cx.notify();
+      this.createGroupEditor(g, rel, disk);
+      if (!this.expected.has(rel)) this.expected.set(rel, disk);
+      this.statusAfterLoad(g, rel);
       return;
     }
     const root = this.rootFor(rel);
-    cx.spawn(async (cx) => {
+    cx.spawn(async (scx) => {
       const read = await io.readText(root, rel);
-      if (this.activeRel() !== rel) return;
+      if (g.tabs[g.active]?.path !== rel) return;
       if (read.error) {
-        this.status = { kind: "error", message: read.error };
-        cx.notify();
+        g.status = { kind: "error", message: read.error };
+        scx.notify();
         return;
       }
       this.diskTexts.set(rel, read.text);
       if (!this.expected.has(rel)) this.expected.set(rel, read.text);
-      this.createEditorFor(rel, read.text);
-      this.status = this.conflicts.has(rel)
-        ? { kind: "conflict", message: "外部已修改，未保存；请选择重新加载或覆盖保存" }
-        : { kind: this.dirty.has(rel) ? "dirty" : "clean" };
-      this.persistState();
-      if (this.editor) this.editor.focus();
-      cx.notify();
+      this.createGroupEditor(g, rel, read.text);
+      this.statusAfterLoad(g, rel);
+      scx.notify();
     });
+  }
+
+  activateInGroup(g, index, cx) {
+    if (index < 0 || index >= g.tabs.length) return;
+    if (index === g.active && g.editor) return;
+    if (this.find?.open) this.closeFind(cx, false);
+    this.releaseGroupEditor(g);
+    g.active = index;
+    const rel = g.tabs[index].path;
+    const disk = this.diskTexts.get(rel);
+    if (disk !== undefined) {
+      this.createGroupEditor(g, rel, disk);
+      this.statusAfterLoad(g, rel);
+      this.persistState();
+      this.focusGroupEditor(g);
+      cx.notify();
+      return;
+    }
+    const root = this.rootFor(rel);
+    cx.spawn(async (scx) => {
+      const read = await io.readText(root, rel);
+      if (g.tabs[g.active]?.path !== rel) return;
+      if (read.error) {
+        g.status = { kind: "error", message: read.error };
+        scx.notify();
+        return;
+      }
+      this.diskTexts.set(rel, read.text);
+      if (!this.expected.has(rel)) this.expected.set(rel, read.text);
+      this.createGroupEditor(g, rel, read.text);
+      this.statusAfterLoad(g, rel);
+      this.persistState();
+      this.focusGroupEditor(g);
+      scx.notify();
+    });
+  }
+
+  activate(index, cx) {
+    this.activateInGroup(this.activeGroupObj(), index, cx);
+  }
+
+  // 点页签：先切 active group，再切页签；点当前页签只是把焦点交回该分栏编辑器。
+  selectTab(g, index, cx) {
+    this.setActiveGroup(g.id, cx);
+    if (index === g.active && g.editor) {
+      try { g.editor.focus(); } catch {}
+      cx.notify();
+      return;
+    }
+    this.activateInGroup(g, index, cx);
   }
 
   async openFile(rel, line, column, cx) {
@@ -674,12 +916,15 @@ export default class CodeEditor extends View {
       cx.notify();
       return;
     }
-    const existing = this.tabs.findIndex((t) => t.path === path);
-    if (existing >= 0) {
-      // 跳到某一行时预览模式下看不到编辑器，先切回源码。
-      if (line != null && this.tabs[existing].mode === "preview") this.tabs[existing].mode = "source";
-      this.activate(existing, cx);
-      if (line != null) this.locate(line, column);
+    if (this.find?.open) this.closeFind(cx, false);
+    const existing = this.findTab(path);
+    if (existing) {
+      // 文件已经开在某个分组里：切到那个分组激活页签；跳到某一行时预览模式下先切回源码。
+      const tab = existing.g.tabs[existing.index];
+      if (line != null && tab.mode === "preview") tab.mode = "source";
+      this.setActiveGroup(existing.g.id, cx);
+      this.activateInGroup(existing.g, existing.index, cx);
+      if (line != null) this.locate(line, column, existing.g);
       return;
     }
     const root = this.rootFor(path);
@@ -690,35 +935,37 @@ export default class CodeEditor extends View {
       cx.notify();
       return;
     }
-    const duplicate = this.tabs.findIndex((t) => t.path === path);
-    if (duplicate >= 0) {
-      this.activate(duplicate, cx);
-      if (line != null) this.locate(line, column);
+    const duplicate = this.findTab(path);
+    if (duplicate) {
+      this.setActiveGroup(duplicate.g.id, cx);
+      this.activateInGroup(duplicate.g, duplicate.index, cx);
+      if (line != null) this.locate(line, column, duplicate.g);
       return;
     }
+    const g = this.activeGroupObj();
     this.expected.set(path, read.text);
     this.diskTexts.set(path, read.text);
-    this.tabs.push({ path, line: line ?? null, column: column ?? null, mode: "source" });
-    this.active = this.tabs.length - 1;
-    this.createEditorFor(path, read.text);
+    g.tabs.push({ path, line: line ?? null, column: column ?? null, mode: "source" });
+    g.active = g.tabs.length - 1;
+    this.createGroupEditor(g, path, read.text);
     this.persistState();
-    if (line != null) this.locate(line, column);
-    else if (this.editor) this.editor.focus();
+    if (line != null) this.locate(line, column, g);
+    else if (g.editor) g.editor.focus();
     cx.notify();
   }
 
-  locate(line, column) {
-    if (!this.editor || line == null) return;
-    const text = this.editor.value();
+  locate(line, column, g = this.activeGroupObj()) {
+    if (!g.editor || line == null) return;
+    const text = g.editor.value();
     let start = lineOffset(text, line);
     if (column != null && column > 0) {
       let end = text.indexOf("\n", start);
       if (end < 0) end = text.length;
       start += Math.min(column - 1, Math.max(0, end - start));
     }
-    this.editor.set_selected_range({ start, end: start });
-    this.editor.focus();
-    const tab = this.tabs[this.active];
+    g.editor.set_selected_range({ start, end: start });
+    if (g.id === this.activeGroup) g.editor.focus();
+    const tab = g.tabs[g.active];
     if (tab) {
       tab.line = line;
       tab.column = column ?? null;
@@ -784,6 +1031,7 @@ export default class CodeEditor extends View {
     delete this.drafts[rel];
     this.dirty.delete(rel);
     this.conflicts.delete(rel);
+    if (this.find?.open) this.closeFind(cx, false);
     this.createEditorFor(rel, read.text);
     this.status = { kind: "clean" };
     this.persistState();
@@ -825,7 +1073,11 @@ export default class CodeEditor extends View {
   }
 
   closeTab(index, cx) {
-    const tab = this.tabs[index];
+    this.closeTabInGroup(this.activeGroupObj(), index, cx);
+  }
+
+  closeTabInGroup(g, index, cx) {
+    const tab = g.tabs[index];
     if (!tab) return;
     const rel = tab.path;
     const isDirty = this.dirty.has(rel) || this.drafts[rel] !== undefined;
@@ -833,138 +1085,127 @@ export default class CodeEditor extends View {
       const now = Date.now();
       if (!this.closeConfirm || this.closeConfirm.rel !== rel || now - this.closeConfirm.at > 2000) {
         this.closeConfirm = { rel, at: now };
-        this.status = { kind: "dirty", message: "再次点击关闭以丢弃未保存的修改" };
+        g.status = { kind: "dirty", message: "再次点击关闭以丢弃未保存的修改" };
         cx.notify();
         return;
       }
     }
     this.closeConfirm = null;
-    if (index === this.active) this.releaseEditor();
-    this.tabs.splice(index, 1);
-    this.dirty.delete(rel);
-    delete this.drafts[rel];
-    this.expected.delete(rel);
-    this.diskTexts.delete(rel);
-    this.cursors.delete(rel);
-    this.conflicts.delete(rel);
-    this.truncated.delete(rel);
-    if (this.active > index) this.active -= 1;
-    else if (this.active === index) this.active = Math.min(index, this.tabs.length - 1);
-    if (this.active < 0) this.active = this.tabs.length ? 0 : -1;
-    if (this.active >= 0) this.activate(this.active, cx);
-    else {
-      this.editor = null;
-      this.status = { kind: "clean" };
+    if (this.find?.open) this.closeFind(cx, false);
+    if (g.editorRel === rel) this.releaseGroupEditor(g);
+    g.tabs.splice(index, 1);
+    this.forgetFile(rel);
+    if (g.active > index) g.active -= 1;
+    else if (g.active === index) g.active = Math.min(index, g.tabs.length - 1);
+    if (!g.tabs.length) {
+      g.active = -1;
+      g.status = { kind: "clean" };
+    } else {
+      if (g.active < 0) g.active = 0;
+      this.activateInGroup(g, g.active, cx);
     }
+    this.pruneGroups(cx);
     this.persistState();
     cx.notify();
   }
 
-  closeOthers(index, cx) {
-    const keep = this.tabs[index];
+  closeOthersInGroup(g, index, cx) {
+    const keep = g.tabs[index];
     if (!keep) return;
-    const removed = this.tabs.filter((_, i) => i !== index);
+    const removed = g.tabs.filter((_, i) => i !== index);
     const dirty = removed.some((t) => this.dirty.has(t.path) || this.drafts[t.path] !== undefined);
     if (dirty) {
       const now = Date.now();
-      if (!this.othersConfirm || this.othersConfirm.index !== index || now - this.othersConfirm.at > 2000) {
-        this.othersConfirm = { index, at: now };
-        this.status = { kind: "dirty", message: "再次执行「关闭其他」以丢弃未保存的修改" };
+      if (!this.othersConfirm || this.othersConfirm.gid !== g.id || this.othersConfirm.index !== index || now - this.othersConfirm.at > 2000) {
+        this.othersConfirm = { gid: g.id, index, at: now };
+        g.status = { kind: "dirty", message: "再次执行「关闭其他」以丢弃未保存的修改" };
         cx.notify();
         return;
       }
     }
     this.othersConfirm = null;
-    if (this.editorRel !== keep.path) this.releaseEditor();
+    if (this.find?.open) this.closeFind(cx, false);
+    if (g.editorRel !== keep.path) this.releaseGroupEditor(g);
+    g.tabs = [keep];
+    g.active = 0;
     for (const t of removed) {
-      this.dirty.delete(t.path);
-      delete this.drafts[t.path];
-      this.expected.delete(t.path);
-      this.diskTexts.delete(t.path);
-      this.cursors.delete(t.path);
-      this.conflicts.delete(t.path);
-      this.truncated.delete(t.path);
+      if (!this.findTab(t.path)) this.forgetFile(t.path);
     }
-    this.tabs = [keep];
-    this.active = 0;
-    if (this.editorRel !== keep.path) this.activate(0, cx);
+    if (g.editorRel !== keep.path) this.activateInGroup(g, 0, cx);
     this.persistState();
     cx.notify();
   }
 
-  tabIsDirty(index) {
-    const path = this.tabs[index]?.path;
+  tabIsDirtyInGroup(g, index) {
+    const path = g.tabs[index]?.path;
     return path != null && (this.dirty.has(path) || this.drafts[path] !== undefined);
   }
 
   // 批量关闭：菜单的「关闭右侧/关闭已保存/全部关闭」共用。有未保存页签时要求再执行一次。
-  closeMany(indices, cx, key, label) {
-    const list = [...new Set(indices)].filter((i) => i >= 0 && i < this.tabs.length).sort((a, b) => b - a);
+  closeManyInGroup(g, indices, cx, key, label) {
+    const list = [...new Set(indices)].filter((i) => i >= 0 && i < g.tabs.length).sort((a, b) => b - a);
     if (!list.length) return;
-    if (list.some((i) => this.tabIsDirty(i))) {
+    if (list.some((i) => this.tabIsDirtyInGroup(g, i))) {
       const now = Date.now();
       if (!this.menuConfirm || this.menuConfirm.key !== key || now - this.menuConfirm.at > 3000) {
         this.menuConfirm = { key, at: now };
-        this.status = { kind: "dirty", message: `再次执行「${label}」以丢弃未保存的修改` };
+        g.status = { kind: "dirty", message: `再次执行「${label}」以丢弃未保存的修改` };
         cx.notify();
         return;
       }
     }
     this.menuConfirm = null;
-    const activePath = this.tabs[this.active]?.path ?? null;
-    const removing = new Set(list.map((i) => this.tabs[i].path));
-    if (activePath && removing.has(activePath)) this.releaseEditor();
+    if (this.find?.open) this.closeFind(cx, false);
+    const activePath = g.tabs[g.active]?.path ?? null;
+    const removing = new Set(list.map((i) => g.tabs[i].path));
+    if (activePath && removing.has(activePath)) this.releaseGroupEditor(g);
+    g.tabs = g.tabs.filter((tab) => !removing.has(tab.path));
     for (const path of removing) {
-      this.dirty.delete(path);
-      delete this.drafts[path];
-      this.expected.delete(path);
-      this.diskTexts.delete(path);
-      this.cursors.delete(path);
-      this.conflicts.delete(path);
-      this.truncated.delete(path);
+      if (!this.findTab(path)) this.forgetFile(path);
     }
-    this.tabs = this.tabs.filter((tab) => !removing.has(tab.path));
-    if (!this.tabs.length) {
-      this.active = -1;
-      this.status = { kind: "clean" };
+    if (!g.tabs.length) {
+      g.active = -1;
+      g.status = { kind: "clean" };
     } else {
-      const kept = activePath ? this.tabs.findIndex((tab) => tab.path === activePath) : -1;
-      this.active = kept >= 0 ? kept : Math.min(this.active, this.tabs.length - 1);
-      if (this.editorRel !== this.tabs[this.active].path) this.activate(this.active, cx);
+      const kept = activePath ? g.tabs.findIndex((tab) => tab.path === activePath) : -1;
+      g.active = kept >= 0 ? kept : Math.min(g.active, g.tabs.length - 1);
+      if (g.active < 0) g.active = 0;
+      if (g.editorRel !== g.tabs[g.active].path) this.activateInGroup(g, g.active, cx);
     }
+    this.pruneGroups(cx);
     this.persistState();
     cx.notify();
   }
 
-  closeRight(index, cx) {
+  closeRight(g, index, cx) {
     const indices = [];
-    for (let i = index + 1; i < this.tabs.length; i++) indices.push(i);
-    this.closeMany(indices, cx, "closeRight", "关闭右侧标签页");
+    for (let i = index + 1; i < g.tabs.length; i++) indices.push(i);
+    this.closeManyInGroup(g, indices, cx, "closeRight", "关闭右侧标签页");
   }
 
-  closeSaved(cx) {
+  closeSaved(g, cx) {
     const indices = [];
-    for (let i = 0; i < this.tabs.length; i++) if (!this.tabIsDirty(i)) indices.push(i);
-    this.closeMany(indices, cx, "closeSaved", "关闭已保存");
+    for (let i = 0; i < g.tabs.length; i++) if (!this.tabIsDirtyInGroup(g, i)) indices.push(i);
+    this.closeManyInGroup(g, indices, cx, "closeSaved", "关闭已保存");
   }
 
-  closeAll(cx) {
-    this.closeMany(this.tabs.map((_, i) => i), cx, "closeAll", "全部关闭");
+  closeAll(g, cx) {
+    this.closeManyInGroup(g, g.tabs.map((_, i) => i), cx, "closeAll", "全部关闭");
   }
 
   // 页签的源码/预览模式（仅 markdown 有意义）。
-  setMode(index, mode, cx) {
-    const tab = this.tabs[index];
+  setModeInGroup(g, index, mode, cx) {
+    const tab = g.tabs[index];
     if (!tab || !isMarkdown(tab.path)) return;
     const next = mode === "preview" ? "preview" : "source";
     if ((tab.mode === "preview" ? "preview" : "source") === next) return;
     tab.mode = next;
-    if (index === this.active) {
+    if (g.id === this.activeGroup && index === g.active) {
       if (next === "preview") {
-        try { this.editor?.blur(); } catch {}
+        try { g.editor?.blur(); } catch {}
         this.handle.focus();
-      } else if (this.editor) {
-        try { this.editor.focus(); } catch {}
+      } else if (g.editor) {
+        try { g.editor.focus(); } catch {}
       }
     }
     this.persistState();
@@ -972,34 +1213,36 @@ export default class CodeEditor extends View {
   }
 
   // 右键页签：弹出 ce-tab-menu（默认落在指针处）。菜单是独立 mod：
-  // 复制路径、在资源管理器显示由它直接完成；关闭、预览、树定位经 shared 桥回本 mod。
-  openTabMenu(index, cx) {
-    const tab = this.tabs[index];
+  // 复制路径、在资源管理器显示由它直接完成；关闭、预览、树定位、拆分经 shared 桥回本 mod。
+  openTabMenu(g, index, cx) {
+    const tab = g.tabs[index];
     if (!tab) return;
     const abs = this.absOf(tab.path);
     const rel = this.relFor(abs);
     let saved = 0;
-    for (let i = 0; i < this.tabs.length; i++) if (!this.tabIsDirty(i)) saved += 1;
+    for (let i = 0; i < g.tabs.length; i++) if (!this.tabIsDirtyInGroup(g, i)) saved += 1;
     try {
       openOverlay({
         mod: "ce-tab-menu",
         kind: "popup",
         width: 252,
-        // popup 默认高度只有 260px，菜单 9~10 项会裁切：按项数给出内容高度。
-        height: isMarkdown(tab.path) ? 340 : 300,
+        // popup 默认高度只有 260px，菜单 10~11 项会裁切：按项数给出内容高度。
+        height: isMarkdown(tab.path) ? 400 : 360,
         props: {
           index,
+          group: Math.max(0, this.groups.indexOf(g)),
           path: abs,
           rel,
           relative: !isAbsolutePath(rel),
           name: baseName(tab.path),
-          count: this.tabs.length,
-          rightCount: this.tabs.length - 1 - index,
+          count: g.tabs.length,
+          rightCount: g.tabs.length - 1 - index,
           savedCount: saved,
-          dirty: this.tabIsDirty(index),
+          dirty: this.tabIsDirtyInGroup(g, index),
           markdown: isMarkdown(tab.path),
           mode: tab.mode === "preview" ? "preview" : "source",
           revealable: Boolean(this.root) && this.on == null && !isAbsolutePath(rel),
+          canSplit: g.tabs.length > 1 || this.groups.length > 1,
         },
       });
     } catch {}
@@ -1012,21 +1255,193 @@ export default class CodeEditor extends View {
     const at = Number(req.at);
     if (!Number.isFinite(at) || at <= this.menuSeen) return;
     this.menuSeen = at;
+    const gi = Number.isInteger(req.group) ? clamp(req.group, 0, this.groups.length - 1) : this.groups.indexOf(this.activeGroupObj());
+    const g = this.groups[gi] ?? this.activeGroupObj();
     const index = Number(req.index);
-    if (!Number.isInteger(index) || index < 0 || index >= this.tabs.length) return;
+    if (!Number.isInteger(index) || index < 0 || index >= g.tabs.length) return;
     switch (String(req.action ?? "")) {
-      case "close": this.closeTab(index, cx); break;
-      case "closeOthers": this.closeOthers(index, cx); break;
-      case "closeRight": this.closeRight(index, cx); break;
-      case "closeSaved": this.closeSaved(cx); break;
-      case "closeAll": this.closeAll(cx); break;
-      case "mode": this.setMode(index, req.mode, cx); break;
+      case "close": this.closeTabInGroup(g, index, cx); break;
+      case "closeOthers": this.closeOthersInGroup(g, index, cx); break;
+      case "closeRight": this.closeRight(g, index, cx); break;
+      case "closeSaved": this.closeSaved(g, cx); break;
+      case "closeAll": this.closeAll(g, cx); break;
+      case "mode": this.setModeInGroup(g, index, req.mode, cx); break;
+      case "splitRight": this.splitTabRight(g, index, cx); break;
       case "reveal": {
-        const rel = this.tabs[index]?.path;
+        const rel = g.tabs[index]?.path;
         if (rel && !isAbsolutePath(rel)) cx.spawn(async (scx) => { await this.revealPath(rel, scx); });
         break;
       }
     }
+  }
+
+  // —— 分栏操作：向右拆分 / 跨分栏移动 / 同分栏重排 ——
+  splitTabRight(g, index, cx) {
+    const tab = g.tabs[index];
+    if (!tab) return;
+    if (g.tabs.length <= 1 && this.groups.length <= 1) return;
+    this.setActiveGroup(g.id, cx);
+    this.splitTabToNewGroup(g, tab.path, g, "right", cx);
+  }
+
+  // 把页签从所在分组取出，放进一个新分组（插在 target 分组的 side 一侧，默认右侧）。
+  splitTabToNewGroup(src, path, target, side, cx) {
+    const fromIndex = src.tabs.findIndex((t) => t.path === path);
+    if (fromIndex < 0) return;
+    if (src === target && src.tabs.length <= 1) return;
+    const moved = this.detachTab(src, fromIndex);
+    const ng = this.makeGroup();
+    ng.tabs = [moved.tab];
+    ng.active = 0;
+    if (moved.editor) {
+      ng.editor = moved.editor;
+      ng.editorRel = moved.tab.path;
+      this.statusAfterLoad(ng, moved.tab.path);
+    }
+    const ti = this.groups.indexOf(target);
+    this.groups.splice(side === "left" ? ti : ti + 1, 0, ng);
+    if (!src.tabs.length) {
+      if (src !== target) this.pruneGroups(cx);
+    } else if (!src.editor) {
+      this.activateInGroup(src, src.active, cx);
+    }
+    if (!ng.editor) this.activateInGroup(ng, 0, cx);
+    this.activeGroup = ng.id;
+    this.focusGroupEditor(ng);
+    this.persistState();
+    cx.notify();
+  }
+
+  // 把页签插到分组 g 的第 index 位并设为 g 的当前页签。
+  // 从别处取出的页签带着自己的 EditorState（editor）时直接挂上，保留撤销栈与光标。
+  attachTab(g, index, tab, editor, cx) {
+    const at = clamp(index, 0, g.tabs.length);
+    if (g.editor && g.editor !== editor) this.releaseGroupEditor(g);
+    g.tabs.splice(at, 0, tab);
+    g.active = at;
+    if (editor) {
+      g.editor = editor;
+      g.editorRel = tab.path;
+      this.statusAfterLoad(g, tab.path);
+    } else {
+      g.editor = null;
+      g.editorRel = null;
+      this.activateInGroup(g, at, cx);
+    }
+  }
+
+  // 从分组 g 取出第 index 个页签（连同它的 EditorState），并修正 active。
+  detachTab(g, index) {
+    const tab = g.tabs[index];
+    let editor = null;
+    if (g.editorRel === tab.path) {
+      editor = g.editor;
+      g.editor = null;
+      g.editorRel = null;
+    }
+    g.tabs.splice(index, 1);
+    if (!g.tabs.length) g.active = -1;
+    else if (g.active > index) g.active -= 1;
+    else if (g.active === index) g.active = Math.min(index, g.tabs.length - 1);
+    if (g.tabs.length && g.active < 0) g.active = 0;
+    return { tab, editor };
+  }
+
+  // 同组内重排：fromIndex 移到 toIndex（toIndex 按移动前的下标，插到该位置之前）。
+  reorderTab(g, fromIndex, toIndex, cx) {
+    const tab = g.tabs[fromIndex];
+    if (!tab) return;
+    const at = clamp(toIndex, 0, g.tabs.length);
+    const finalIndex = clamp(at > fromIndex ? at - 1 : at, 0, g.tabs.length - 1);
+    if (finalIndex === fromIndex) return;
+    const moved = this.detachTab(g, fromIndex);
+    if (g.active >= finalIndex && g.active >= 0) g.active += 1;
+    g.tabs.splice(finalIndex, 0, moved.tab);
+    if (moved.editor) {
+      // 被拖的是当前页签：编辑器跟着走，保持撤销栈。
+      g.editor = moved.editor;
+      g.editorRel = moved.tab.path;
+      g.active = finalIndex;
+    } else if (!g.editor && g.active >= 0) {
+      this.activateInGroup(g, g.active, cx);
+    }
+    this.persistState();
+    cx.notify();
+  }
+
+  // 跨分组移动：源分组取走页签，插进目标分组的第 toIndex 位并激活它。
+  moveTabBetweenGroups(src, dst, path, toIndex, cx) {
+    const fromIndex = src.tabs.findIndex((t) => t.path === path);
+    if (fromIndex < 0) return;
+    if (src === dst) {
+      this.reorderTab(src, fromIndex, toIndex, cx);
+      return;
+    }
+    const moved = this.detachTab(src, fromIndex);
+    const at = clamp(toIndex, 0, dst.tabs.length);
+    this.attachTab(dst, at, moved.tab, moved.editor, cx);
+    if (!src.tabs.length) this.pruneGroups(cx);
+    else if (!src.editor) this.activateInGroup(src, src.active, cx);
+    this.setActiveGroup(dst.id, cx);
+    this.focusGroupEditor(dst);
+    this.persistState();
+    cx.notify();
+  }
+
+  // —— 页签拖拽：拖到其他分组页签条 = 移动/重排；拖到分组编辑区 = 在该分组右侧拆分 ——
+  tabDragStart(g, index, event, cx) {
+    const tab = g.tabs[index];
+    if (!tab) return;
+    const x = event.position?.x ?? 0;
+    const y = event.position?.y ?? 0;
+    this.tabDrag = {
+      fromGroupId: g.id, fromIndex: index, path: tab.path,
+      startX: x, startY: y, x, y, active: false, target: null,
+    };
+  }
+
+  updateTabDrag(event, cx) {
+    const d = this.tabDrag;
+    if (!d) return;
+    if (event.pressed_button && event.pressed_button !== "left") {
+      this.finishTabDrag(cx);
+      return;
+    }
+    const x = event.position?.x ?? d.x;
+    const y = event.position?.y ?? d.y;
+    if (!d.active) {
+      if (Math.hypot(x - d.startX, y - d.startY) < 6) return;
+      d.active = true;
+    }
+    d.x = x;
+    d.y = y;
+    d.target = this.dropTargetAt(x, y, d);
+    cx.notify();
+  }
+
+  dropTargetAt(x, y, drag) {
+    return dropTarget(
+      this.groups.map((g) => ({ id: g.id, tabs: g.tabs.map((t) => t.path) })),
+      { groups: this.groupBounds, tabBar: this.tabBarBounds, tabs: this.tabBounds },
+      x, y, drag,
+    );
+  }
+
+  finishTabDrag(cx) {
+    const d = this.tabDrag;
+    this.tabDrag = null;
+    if (!d) return;
+    const target = d.active ? (d.target ?? this.dropTargetAt(d.x, d.y, d)) : null;
+    if (target) {
+      if (this.find?.open) this.closeFind(cx, false);
+      const src = this.groupById(d.fromGroupId);
+      const dst = this.groupById(target.groupId);
+      if (src && dst) {
+        if (target.mode === "tab") this.moveTabBetweenGroups(src, dst, d.path, target.index, cx);
+        else this.splitTabToNewGroup(src, d.path, dst, target.side ?? "right", cx);
+      }
+    }
+    cx.notify();
   }
 
   // 展开目标路径上的文件夹，让行可见；树行随后短暂高亮。
@@ -1092,7 +1507,7 @@ export default class CodeEditor extends View {
           if (this.watch !== watch) return;
           const changed = paths.map((p) => toPosix(p).toLowerCase());
           const rootLower = watch.root.toLowerCase();
-          for (const rel of this.tabs.map((t) => t.path)) {
+          for (const rel of this.allTabs().map((t) => t.path)) {
             const abs = this.absOf(rel).toLowerCase();
             if (changed.includes(abs) || changed.includes(rootLower)) await this.checkExternal(rel, cx);
           }
@@ -1116,29 +1531,31 @@ export default class CodeEditor extends View {
       this.diskTexts.set(rel, read.text);
       return;
     }
+    // 已打开的编辑器所在的 group（同一文件只开在一个分组里）。
+    const showing = this.groupShowing(rel);
     if (read.text === expected) {
-      if (this.conflicts.delete(rel) && rel === this.editorRel && this.status.kind === "conflict") {
-        this.status = { kind: this.dirty.has(rel) ? "dirty" : "clean" };
+      if (this.conflicts.delete(rel) && showing && showing.status.kind === "conflict") {
+        showing.status = { kind: this.dirty.has(rel) ? "dirty" : "clean" };
         cx.notify();
       }
       return;
     }
     if (this.dirty.has(rel)) {
       this.conflicts.add(rel);
-      if (rel === this.editorRel) {
-        this.status = { kind: "conflict", message: "外部已修改，未保存；请选择重新加载或覆盖保存" };
+      if (showing) {
+        showing.status = { kind: "conflict", message: "外部已修改，未保存；请选择重新加载或覆盖保存" };
         cx.notify();
       }
       return;
     }
-    const pos = this.editor && rel === this.editorRel ? lineColumn(this.editor.value(), this.editor.selected_range().start) : null;
+    const pos = showing && showing.editor ? lineColumn(showing.editor.value(), showing.editor.selected_range().start) : null;
     this.expected.set(rel, read.text);
     this.diskTexts.set(rel, read.text);
     this.conflicts.delete(rel);
-    if (rel === this.editorRel) {
-      this.createEditorFor(rel, read.text);
-      if (pos) this.locate(pos.line, null);
-      this.status = { kind: "clean" };
+    if (showing) {
+      this.createGroupEditor(showing, rel, read.text);
+      if (pos) this.locate(pos.line, null, showing);
+      showing.status = { kind: "clean" };
       cx.notify();
     }
   }
@@ -1150,8 +1567,9 @@ export default class CodeEditor extends View {
     if (!activeWindow) return;
     if (!this.root || this.on != null) return;
     if (this.watch && this.watchRoot === this.root && !refocused) return;
-    if (!this.tabs.length) return;
-    for (const tab of this.tabs.slice()) await this.checkExternal(tab.path, cx);
+    const tabs = this.allTabs();
+    if (!tabs.length) return;
+    for (const tab of tabs.slice()) await this.checkExternal(tab.path, cx);
   }
 
   pollRequest(cx) {
@@ -1172,10 +1590,11 @@ export default class CodeEditor extends View {
         cx.notify();
         return;
       }
-      const existing = this.tabs.findIndex((t) => t.path === rel);
-      if (existing >= 0) {
-        this.activate(existing, cx);
-        this.locate(request.line ?? null, request.column ?? null);
+      const hit = this.findTab(rel);
+      if (hit) {
+        this.setActiveGroup(hit.g.id, cx);
+        this.activateInGroup(hit.g, hit.index, cx);
+        this.locate(request.line ?? null, request.column ?? null, hit.g);
       } else {
         await this.openFile(rel, request.line ?? null, request.column ?? null, cx);
       }
@@ -1259,6 +1678,7 @@ export default class CodeEditor extends View {
       cx.notify();
       return;
     }
+    if (this.find?.open) this.closeFind(cx, false);
     if (!this.quickInput) {
       this.quickInput = InputState.new({ placeholder: "搜索文件…" });
       this.quickInput.on("change", (_event, cx) => {
@@ -1311,8 +1731,190 @@ export default class CodeEditor extends View {
   closeQuick(cx) {
     this.quickOpen = false;
     try { this.quickInput?.blur(); } catch {}
+    this.focusArea = "editor";
     if (this.editor) this.editor.focus();
     else this.handle.focus();
+    cx.notify();
+  }
+
+  // ---------- 文件内查找/替换（Ctrl+F / Ctrl+H，交互对齐 VS Code） ----------
+  ensureFindInputs() {
+    if (this.findInput) return;
+    const input = InputState.new({ placeholder: "查找" });
+    input.on("change", (_event, cx) => {
+      this.find.query = input.value();
+      this.refreshFind(cx, true);
+    });
+    input.on("submit", (event, cx) => { this.findNext(event?.shift ? -1 : 1, cx); });
+    input.on("focus", () => { this.focusArea = "find"; });
+    const replace = InputState.new({ placeholder: "替换" });
+    replace.on("change", () => { this.find.replacement = replace.value(); });
+    replace.on("focus", () => { this.focusArea = "find"; });
+    this.findInput = input;
+    this.replaceInput = replace;
+    this.find.input = input;
+    this.find.replaceInput = replace;
+  }
+
+  openFind(cx, withReplace = false) {
+    const g = this.activeGroupObj();
+    if (!g?.editor) return;
+    if (this.quickOpen) {
+      this.quickOpen = false;
+      try { this.quickInput?.blur(); } catch {}
+    }
+    this.ensureFindInputs();
+    const f = this.find;
+    const wasOpen = f.open;
+    if (withReplace) f.replaceOpen = true;
+    f.open = true;
+    // 首次打开时若编辑器里有单行选区，拿它当查找词（VS Code 行为）；已打开则全选查找框内容。
+    try {
+      if (!wasOpen) {
+        const sel = g.editor.selected_range();
+        if (sel && sel.end > sel.start) {
+          const text = g.editor.value().slice(sel.start, sel.end);
+          if (text && !text.includes("\n") && text.length <= 200) {
+            f.query = text;
+            try { this.findInput.set_value(text); } catch {}
+          }
+        }
+        this.refreshFind(cx, true);
+      } else {
+        const len = String(f.query ?? "").length;
+        try { this.findInput.set_selected_range({ start: 0, end: len }); } catch {}
+      }
+    } catch {}
+    this.focusArea = "find";
+    this.findInput.focus();
+    cx.timer.after(60, () => {
+      if (this.find.open && this.focusArea === "find") this.findInput?.focus();
+    });
+    cx.notify();
+  }
+
+  closeFind(cx, refocus = true) {
+    const f = this.find;
+    if (!f?.open) return;
+    f.open = false;
+    f.matches = [];
+    f.index = -1;
+    try { this.findInput?.blur(); } catch {}
+    try { this.replaceInput?.blur(); } catch {}
+    if (refocus) {
+      const g = this.activeGroupObj();
+      if (g?.editor) { try { g.editor.focus(); } catch {} }
+      else { try { this.handle.focus(); } catch {} }
+      this.focusArea = "editor";
+    }
+    if (cx) cx.notify();
+  }
+
+  refreshFind(cx, select) {
+    const f = this.find;
+    const g = this.activeGroupObj();
+    const editor = g?.editor;
+    const text = editor ? editor.value() : "";
+    f.matches = findMatches(text, f.query, { caseSensitive: f.caseSensitive });
+    if (!f.matches.length) {
+      f.index = -1;
+      if (cx) cx.notify();
+      return;
+    }
+    let cur = 0;
+    try { cur = editor?.selected_range()?.start ?? 0; } catch {}
+    f.index = findIndexFrom(f.matches, cur);
+    if (select && editor) this.selectMatch(f.index);
+    if (cx) cx.notify();
+  }
+
+  selectMatch(index) {
+    const g = this.activeGroupObj();
+    const m = this.find.matches[index];
+    if (!g?.editor || !m) return;
+    try { g.editor.set_selected_range({ start: m.start, end: m.end }); } catch {}
+  }
+
+  findNext(dir, cx) {
+    const f = this.find;
+    if (!f.open) return;
+    if (!f.matches.length) this.refreshFind(cx, false);
+    if (!f.matches.length) { if (cx) cx.notify(); return; }
+    const n = f.matches.length;
+    f.index = ((f.index + dir) % n + n) % n;
+    this.selectMatch(f.index);
+    // 点查找条箭头会把焦点从输入框带走，点完仍留在查找框里方便继续输入/回车。
+    try { this.findInput?.focus(); } catch {}
+    if (cx) cx.notify();
+  }
+
+  toggleFindCase(cx) {
+    this.find.caseSensitive = !this.find.caseSensitive;
+    this.refreshFind(cx, true);
+    this.findInput?.focus();
+    cx.notify();
+  }
+
+  // 替换当前匹配：选区正好是匹配就换它，否则换选区处/之后的第一个匹配。
+  replaceOne(cx) {
+    const f = this.find;
+    const g = this.activeGroupObj();
+    const editor = g?.editor;
+    if (!f.open || !editor) return;
+    const text = editor.value();
+    const matches = findMatches(text, f.query, { caseSensitive: f.caseSensitive });
+    if (!matches.length) { f.matches = []; f.index = -1; cx.notify(); return; }
+    let sel = null;
+    try { sel = editor.selected_range(); } catch {}
+    let index = -1;
+    if (sel) index = matches.findIndex((m) => m.start === sel.start && m.end === sel.end);
+    if (index < 0) index = findIndexFrom(matches, sel?.start ?? 0);
+    const m = matches[index];
+    const rep = String(f.replacement ?? "");
+    try { editor.set_selected_range({ start: m.start, end: m.end }); } catch {}
+    try { editor.replace(rep); } catch {}
+    const after = editor.value();
+    f.matches = findMatches(after, f.query, { caseSensitive: f.caseSensitive });
+    if (!f.matches.length) {
+      f.index = -1;
+    } else {
+      f.index = findIndexFrom(f.matches, m.start + rep.length);
+      this.selectMatch(f.index);
+    }
+    if (g.editorRel) this.onEditorChange(g.editorRel, editor, cx);
+    this.focusArea = "find";
+    try { this.replaceInput?.focus(); } catch {}
+    cx.notify();
+  }
+
+  replaceAll(cx) {
+    const f = this.find;
+    const g = this.activeGroupObj();
+    const editor = g?.editor;
+    if (!f.open || !editor) return;
+    const text = editor.value();
+    const matches = findMatches(text, f.query, { caseSensitive: f.caseSensitive });
+    if (!matches.length) return;
+    const rep = String(f.replacement ?? "");
+    let out = "";
+    let last = 0;
+    for (const m of matches) { out += text.slice(last, m.start) + rep; last = m.end; }
+    out += text.slice(last);
+    let cursor = 0;
+    try { cursor = editor.selected_range().start; } catch {}
+    try {
+      editor.set_selected_range({ start: 0, end: text.length });
+      editor.replace(out);
+    } catch {
+      try { editor.set_value(out); } catch {}
+    }
+    const pos = Math.min(cursor, out.length);
+    try { editor.set_selected_range({ start: pos, end: pos }); } catch {}
+    f.matches = findMatches(editor.value(), f.query, { caseSensitive: f.caseSensitive });
+    f.index = f.matches.length ? 0 : -1;
+    if (g.editorRel) this.onEditorChange(g.editorRel, editor, cx);
+    this.focusArea = "find";
+    try { this.replaceInput?.focus(); } catch {}
     cx.notify();
   }
 
@@ -1320,6 +1922,23 @@ export default class CodeEditor extends View {
     if (!this.tabs.length) return;
     const next = (this.active + delta + this.tabs.length) % this.tabs.length;
     this.activate(next, cx);
+  }
+
+  // Ctrl+F / Ctrl+H：指针或焦点在文件树里 → 文件搜索（快速打开）；在文件区里 → 文件内查找/替换。
+  // 同时被 key binding 的 on_action 和根 on_key_down 调用（前者接住编辑器吞掉的按键，后者兜底）。
+  shortcutFind(withReplace, cx) {
+    if (this.quickOpen) return;
+    const area = this.focusArea === "find" ? "find" : (this.hoverArea ?? this.focusArea);
+    if (withReplace) {
+      if (area !== "tree") this.openFind(cx, true);
+      return;
+    }
+    if (area === "tree") {
+      if (this.find.open) this.closeFind(cx, false);
+      this.openQuick(cx);
+    } else {
+      this.openFind(cx, false);
+    }
   }
 
   onKey(event, cx) {
@@ -1349,6 +1968,22 @@ export default class CodeEditor extends View {
         return;
       }
     }
+    if (this.find.open && key === "escape") {
+      this.closeFind(cx);
+      cx.stop_propagation();
+      return;
+    }
+    // Ctrl+F：指针/焦点在文件树里触发文件搜索（快速打开）；在文件区（编辑器/查找框）里打开文件内查找替换。
+    if (ctrl && !event.modifiers?.shift && key === "f") {
+      this.shortcutFind(false, cx);
+      cx.stop_propagation();
+      return;
+    }
+    if (ctrl && !event.modifiers?.shift && key === "h") {
+      this.shortcutFind(true, cx);
+      cx.stop_propagation();
+      return;
+    }
     if (ctrl && key === "s") {
       this.saveCurrent(cx);
       cx.stop_propagation();
@@ -1371,23 +2006,28 @@ export default class CodeEditor extends View {
   }
 
   onWindowMove(event, cx) {
-    if (!this.drag) return;
-    if (event.pressed_button !== "left") {
-      this.drag = null;
-      this.persistState();
+    if (this.drag) {
+      if (event.pressed_button !== "left") {
+        this.drag = null;
+        this.persistState();
+        cx.notify();
+        return;
+      }
+      const dx = (event.position?.x ?? this.drag.x) - this.drag.x;
+      this.treeWidth = clamp(this.drag.width + dx, 160, 520);
       cx.notify();
       return;
     }
-    const dx = (event.position?.x ?? this.drag.x) - this.drag.x;
-    this.treeWidth = clamp(this.drag.width + dx, 160, 520);
-    cx.notify();
+    if (this.tabDrag) this.updateTabDrag(event, cx);
   }
 
   onWindowUp(cx) {
-    if (!this.drag) return;
-    this.drag = null;
-    this.persistState();
-    cx.notify();
+    if (this.drag) {
+      this.drag = null;
+      this.persistState();
+      cx.notify();
+    }
+    if (this.tabDrag) this.finishTabDrag(cx);
   }
 
   closeWindow() {
@@ -1401,17 +2041,50 @@ export default class CodeEditor extends View {
     const target = findLayoutBlock(tree, "code-editor");
     if (!target) return;
     const id = target.ancestors.find((item) => item === "panel") ?? target.ancestors[1] ?? target.block;
-    if (id && (!tree || id !== tree.id)) run("layout.hide", { id });
+    if (id && (!tree || id !== tree.id)) {
+      // 全屏（终端区 main 被隐藏）时先还原终端区，否则收起侧栏会让工作区整片空白。
+      if (this.maximized()) {
+        run("layout.resize", { id: "panel", px: this.panelWidth ?? 520 });
+        run("layout.show", { id: "main" });
+      }
+      run("layout.hide", { id });
+    }
     this.persistState();
   }
 
-  statusText() {
-    const kind = this.status?.kind ?? "clean";
-    if (kind === "conflict") return "外部已修改";
-    if (kind === "saving") return "保存中…";
-    if (kind === "error") return this.status?.message || "错误";
-    if (kind === "dirty") return this.status?.message || "未保存";
-    return this.status?.message || "就绪";
+  // 全屏态：布局里的终端区 main 被隐藏（layout() 含 saved clicks，能读到）。
+  maximized() {
+    return findLayoutNode(layout(), "main")?.hidden === true;
+  }
+
+  // 全屏 / 还原：隐藏终端区并把 panel 设成 weight 1 占满工作区；还原时恢复原 px。
+  // 布局里 panel 的 max 须足够大（main-equalize 已放宽），否则 weight 会被 max 夹住。
+  toggleMaximize(cx) {
+    const tree = layout();
+    const main = findLayoutNode(tree, "main");
+    const panel = findLayoutNode(tree, "panel");
+    if (!main || !panel) return;
+    if (main.hidden === true) {
+      run("layout.resize", { id: "panel", px: this.panelWidth ?? 520 });
+      run("layout.show", { id: "main" });
+    } else {
+      this.panelWidth = Number(panel.size?.px) || 520;
+      run("layout.hide", { id: "main" });
+      run("layout.resize", { id: "panel", weight: 1 });
+    }
+    cx.notify();
+  }
+
+  // 图标按钮：14px svg，hover 高亮；tooltip 说明用途。
+  iconButton(id, icon, tip, action) {
+    const t = theme();
+    return div().id(id).p(4).flex_none().flex().items_center().rounded(5).cursor_pointer()
+      .text_color(t.dim)
+      .tooltip(tip)
+      .hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .on_mouse_down("left", (_event, cx) => cx.stop_propagation())
+      .on_click((_event, cx) => { cx.stop_propagation(); action(cx); })
+      .child(svg(icon).size(14));
   }
 
   // action 接收事件回调的 cx；render 捕获的 cx 渲染后即失效，不能留给异步操作用。
@@ -1435,71 +2108,204 @@ export default class CodeEditor extends View {
   }
 
   renderTitle(cx, t) {
-    const current = this.activeRel() ?? "";
-    const title = this.root ? baseName(this.root) : "Code Editor";
+    const overlay = Boolean(props()?.overlay);
+    const maximized = !overlay && this.maximized();
     return h_flex().id("ce-title").h(36).flex_none().px(12).gap(8).items_center()
       .border_b(1).border_color(t.border)
       .on_mouse_down("left", (_event, _cx) => this.handle.focus())
-      .child(div().text_size(13).font_semibold().child("Code Editor"))
-      .child(div().text_size(11).text_color(t.dim).child(title))
-      .when(Boolean(current), (el) => el.child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.muted).child(current)))
-      .when(!current, (el) => el.child(div().flex_1()))
-      .child(this.button("ce-save-title", "保存", true, (cx) => this.saveCurrent(cx)))
-      .when(Boolean(props()?.overlay), (el) => el.child(this.button("ce-close-window", "关闭", false, (_cx) => this.closeWindow())))
-      .when(!Boolean(props()?.overlay), (el) => el.child(this.button("ce-collapse", "收起", false, (_cx) => this.hidePanel())));
+      .child(div().text_size(13).font_semibold().child("文件"))
+      .child(div().flex_1())
+      .when(overlay, (el) => el.child(this.button("ce-close-window", "关闭", false, (_cx) => this.closeWindow())))
+      .when(!overlay, (el) => el
+        .child(this.iconButton("ce-maximize", maximized ? ICON_RESTORE : ICON_EXPAND,
+          maximized ? "还原编辑器" : "全屏编辑器", (ecx) => this.toggleMaximize(ecx)))
+        .child(this.iconButton("ce-collapse", ICON_COLLAPSE, "收起侧栏", (_cx) => this.hidePanel())));
+  }
+
+  // 工作区路径：Windows 盘符路径显示成反斜杠（远端 Linux 路径保持原样）。
+  displayRoot() {
+    const root = this.root ?? "";
+    return /^[A-Za-z]:\//.test(root) ? toNative(root) : root;
+  }
+
+  // 打开文件：系统文件选择器，可选工作区之外的文件（绝对路径 rel 由 io 层直接支持）。
+  openFileDialog(cx) {
+    if (this.on != null) {
+      this.status = { kind: "error", message: "远端空间暂不支持编辑" };
+      cx.notify();
+      return;
+    }
+    cx.spawn(async (scx) => {
+      let picked = null;
+      try { picked = await pickFiles({ prompt: "打开文件" }); } catch { picked = null; }
+      if (!picked || !picked.length) return;
+      const rel = this.relFor(picked[0]);
+      if (!rel) return;
+      await this.openFile(rel, null, null, scx);
+    });
   }
 
   renderToolbar(cx, t) {
+    const path = this.displayRoot();
     return h_flex().id("ce-toolbar").h(32).flex_none().px(12).gap(8).items_center()
       .border_b(1).border_color(t.border)
-      .child(this.button("ce-open", "打开文件", false, (cx) => this.openQuick(cx)))
-      .child(this.button("ce-save", "保存", false, (cx) => this.saveCurrent(cx)))
-      .child(this.button("ce-reload-file", "重新加载", false, (cx) => this.reloadCurrent(cx)))
-      .child(div().flex_1())
-      .child(div().max_w(460).min_w(0).truncate().text_size(11).text_color(t.dim).child(this.statusText()));
+      .when(Boolean(path), (el) => el.child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim)
+        .tooltip(path).child(path)))
+      .when(!path, (el) => el.child(div().flex_1()))
+      .child(this.iconButton("ce-reload-file", ICON_REFRESH, "刷新", (ecx) => this.reloadCurrent(ecx)))
+      .child(this.iconButton("ce-search", ICON_SEARCH, "搜索文件", (ecx) => this.openQuick(ecx)))
+      .child(this.iconButton("ce-open", ICON_OPEN, "打开文件…", (ecx) => this.openFileDialog(ecx)));
   }
 
-  renderMain(cx, t) {
-    if (this.on != null) return this.empty("ce-empty-remote", "远端空间暂不支持编辑", t.dim);
-    if (!this.tabs.length) return this.empty("ce-empty-main", "从左侧选择一个文件", t.dim);
-    if (!this.editor) {
-      const error = this.status?.kind === "error";
-      return this.empty("ce-empty-loading", error ? this.status.message : "正在加载…", error ? t.ansi1 : t.dim);
+  renderMain(g, cx, t) {
+    const k = `-${g.id}`;
+    if (this.on != null) return this.empty(`ce-empty-remote${k}`, "远端空间暂不支持编辑", t.dim);
+    if (!g.tabs.length) return this.empty(`ce-empty-main${k}`, "从左侧选择一个文件", t.dim);
+    if (!g.editor) {
+      const error = g.status?.kind === "error";
+      return this.empty(`ce-empty-loading${k}`, error ? g.status.message : "正在加载…", error ? t.ansi1 : t.dim);
     }
-    const pos = lineColumn(this.editor.value(), this.editor.selected_range().start);
-    const rel = this.editorRel ?? this.activeRel() ?? "";
+    const pos = lineColumn(g.editor.value(), g.editor.selected_range().start);
+    const rel = g.editorRel ?? g.tabs[g.active]?.path ?? "";
     const markdown = isMarkdown(rel);
-    const tab = this.tabs[this.active];
+    const tab = g.tabs[g.active];
     const mode = markdown && tab?.mode === "preview" ? "preview" : "source";
-    const previewText = markdown ? (this.editor ? this.editor.value() : this.diskTexts.get(rel) ?? "") : "";
+    const previewText = markdown ? (g.editor ? g.editor.value() : this.diskTexts.get(rel) ?? "") : "";
+    const f = this.find;
+    const findCtx = g.id === this.activeGroup && f.open && this.findInput ? {
+      open: true,
+      replaceOpen: f.replaceOpen,
+      input: f.input,
+      replaceInput: f.replaceInput,
+      count: f.matches.length,
+      index: f.index,
+      query: f.query,
+      replacement: f.replacement,
+      caseSensitive: f.caseSensitive,
+      onToggleCase: (ecx) => this.toggleFindCase(ecx),
+      onToggleReplace: (ecx) => { f.replaceOpen = !f.replaceOpen; ecx.notify(); },
+      onNext: (ecx) => this.findNext(1, ecx),
+      onPrev: (ecx) => this.findNext(-1, ecx),
+      onClose: (ecx) => this.closeFind(ecx),
+      onReplace: (ecx) => this.replaceOne(ecx),
+      onReplaceAll: (ecx) => this.replaceAll(ecx),
+    } : null;
     return renderEditor({
-      state: this.editor,
+      key: g.id,
+      state: g.editor,
       rel,
-      status: this.status,
+      status: g.status,
+      dirty: this.dirty.has(rel) || this.drafts[rel] !== undefined,
       line: pos?.line ?? null,
       column: pos?.column ?? null,
       markdown,
       mode,
       previewText,
-      onSetMode: (next, ecx) => this.setMode(this.active, next, ecx),
-      onSave: (ecx) => this.saveCurrent(ecx),
-      onReload: (ecx) => this.reloadCurrent(ecx),
-      onOverwrite: (ecx) => this.overwriteCurrent(ecx),
+      find: findCtx,
+      // 每个分栏里的按钮都先把它所在的分组设为 active group，再走原有按 active group 操作的方法。
+      onSetMode: (next, ecx) => { this.setActiveGroup(g.id, ecx); this.setModeInGroup(g, g.active, next, ecx); },
+      onSave: (ecx) => { this.setActiveGroup(g.id, ecx); this.saveCurrent(ecx); },
+      onReload: (ecx) => { this.setActiveGroup(g.id, ecx); this.reloadCurrent(ecx); },
+      onOverwrite: (ecx) => { this.setActiveGroup(g.id, ecx); this.overwriteCurrent(ecx); },
       onDismissConflict: (ecx) => {
-        const rel = this.editorRel;
+        const rel = g.editorRel;
         if (rel) this.conflicts.delete(rel);
-        this.status = { kind: rel && this.dirty.has(rel) ? "dirty" : "clean" };
+        g.status = { kind: rel && this.dirty.has(rel) ? "dirty" : "clean" };
         ecx.notify();
       },
     });
   }
 
+  // 单个分栏：页签条 + 编辑区；拖拽中高亮落点（页签条 = 移动/重排，编辑区 = 在右侧拆分）。
+  renderGroup(g, gi, cx, t) {
+    const drag = this.tabDrag;
+    const drop = drag?.active && drag.target && drag.target.groupId === g.id ? drag.target : null;
+    const draggingPath = drag?.active && drag.fromGroupId === g.id ? drag.path : null;
+    return v_flex().id(`ce-group-${g.id}`).flex_1().min_w(0).min_h(0).h_full().relative()
+      .when(gi > 0, (el) => el.border_l(1).border_color(t.border))
+      .on_window_mouse_move((e) => {
+        if (!e.bounds) return;
+        this.groupBounds[g.id] = { x: e.bounds.x, y: e.bounds.y, w: e.bounds.width, h: e.bounds.height };
+      })
+      .on_hover((over) => { if (over) this.hoverArea = "editor"; })
+      .on_mouse_down("left", (_e, ecx) => {
+        // 点进某个分栏（含其空白区/标题栏）即把它设为 active group，并把焦点交给它的编辑器。
+        this.focusArea = "editor";
+        if (this.activeGroup !== g.id) this.setActiveGroup(g.id, ecx);
+        if (g.editor) { try { g.editor.focus(); } catch {} }
+      })
+      .when(g.tabs.length > 0, (el) => el.child(renderTabs({
+        key: g.id,
+        tabs: g.tabs.map((tab) => ({
+          path: tab.path,
+          name: baseName(tab.path),
+          dirty: this.dirty.has(tab.path) || this.drafts[tab.path] !== undefined,
+        })),
+        active: g.active,
+        draggingPath,
+        onMove: (e) => {
+          if (!e.bounds) return;
+          this.tabBarBounds[g.id] = { x: e.bounds.x, y: e.bounds.y, w: e.bounds.width, h: e.bounds.height };
+        },
+        onTabMove: (path, e) => {
+          if (!e.bounds) return;
+          this.tabBounds[path] = { x: e.bounds.x, y: e.bounds.y, w: e.bounds.width, h: e.bounds.height };
+        },
+        onSelect: (index, ecx) => this.selectTab(g, index, ecx),
+        onClose: (index, ecx) => this.closeTabInGroup(g, index, ecx),
+        onCloseOthers: (index, ecx) => this.closeOthersInGroup(g, index, ecx),
+        onContext: (index, ecx) => this.openTabMenu(g, index, ecx),
+        onDragStart: (index, ev, ecx) => this.tabDragStart(g, index, ev, ecx),
+      })))
+      .child(this.renderMain(g, cx, t))
+      // VS Code 风格落点提示：
+      // - 拖到页签条：在插入位置画一条竖向强调线；
+      // - 拖到编辑区：在左半或右半铺一个半透明高亮框，松手就在那一侧拆出新分组。
+      .when(drop?.mode === "tab" && drop.lineX != null, (el) => {
+        const gb = this.groupBounds[g.id];
+        const x = gb ? Math.max(0, (drop.lineX - gb.x) / zoomOf()) : 6;
+        return el.child(div().id(`ce-tab-drop-line-${g.id}`).absolute().left(x).top(5).h(24).w(2).rounded(1).bg(t.accent));
+      })
+      .when(drop?.mode === "split", (el) => {
+        // VS Code 风格的蓝色半区高亮块：铺满编辑区被指向的左/右半，半透明强调色填充 + 1px 边框。
+        // 注意空的 flex 子项在横向容器里默认高度为 0，需要 items_stretch 才撑满整块高度。
+        const half = (on) => div().flex_1()
+          .when(on, (d) => d.border_1().border_color(t.accent).bg(withAlpha(t.accent, "55")));
+        return el.child(h_flex().id(`ce-drop-zone-${g.id}`)
+          .absolute().top(34).left(0).right(0).bottom(0).items_stretch()
+          .child(half(drop.side === "left"))
+          .child(half(drop.side === "right")));
+      });
+  }
+
+  // 拖拽时跟着指针走的小标签（VS Code 拖动页签时的半透明预览）。
+  renderDragGhost(t) {
+    const d = this.tabDrag;
+    if (!d?.active) return null;
+    const rb = this.rootBounds;
+    const z = zoomOf();
+    let left = 8, top = 8;
+    if (rb) {
+      left = (d.x - rb.x) / z + 10;
+      top = (d.y - rb.y) / z + 10;
+      left = clamp(left, 0, Math.max(0, rb.w / z - 160));
+      top = clamp(top, 0, Math.max(0, rb.h / z - 40));
+    }
+    return h_flex().id("ce-drag-layer").absolute().top(0).left(0).right(0).bottom(0).items_start()
+      .child(div().id("ce-drag-ghost").ml(left).mt(top)
+        .h(26).px(9).flex().flex_none().items_center().rounded(6)
+        .border_1().border_color(t.accent).bg(t.raised).opacity(0.85)
+        .child(div().text_size(12.5).text_color(t.foreground).child(baseName(d.path))));
+  }
+
   renderQuick(cx, t) {
     if (!this.quickInput) return this.empty("ce-empty-quick", "", t.dim);
     return h_flex().absolute().top(74).left(0).right(0).justify_center()
-      .child(v_flex().id("ce-quick").w(520).max_h(380).min_h(0).rounded(10).border_1().border_color(t.border)
+      .child(v_flex().id("ce-quick").key_context("CodeEditor").w(520).max_h(380).min_h(0).rounded(10).border_1().border_color(t.border)
         .bg(t.popover)
         .on_mouse_down("left", (_event, cx) => cx.stop_propagation())
+        // 点击弹窗外的任意区域关闭快速打开（VS Code 的 quick open 行为）。
+        .on_mouse_down_out((_event, cx) => { if (this.quickOpen) this.closeQuick(cx); })
         .child(h_flex().p(8).gap(6).items_center()
           .child(Input.new(this.quickInput).h(30).flex_1().px(8).rounded(6).border_1().border_color(t.input)
             .bg(t.background).text_size(12.5).text_color(t.foreground))
@@ -1534,6 +2340,9 @@ export default class CodeEditor extends View {
       .on_mouse_down("left", (_event, cx) => cx.stop_propagation())
       .child(v_flex().id("ce-tree-side").w(this.treeWidth).flex_none().min_w(160).max_w(520).min_h(0)
         .border_r(1).border_color(t.border)
+        // 记录焦点区域：在文件树里按 Ctrl+F 触发快速打开，在文件区按 Ctrl+F 是文件内查找。
+        .on_hover((over) => { if (over) this.hoverArea = "tree"; })
+        .on_mouse_down("left", (_event, _cx) => { this.focusArea = "tree"; })
         .when(this.on != null, (el) => el.child(this.empty("ce-empty-tree-remote", "远端空间暂不支持编辑", t.dim)))
         .when(this.on == null, (el) => el.child(renderTree({
           root: this.root,
@@ -1557,32 +2366,30 @@ export default class CodeEditor extends View {
           this.drag = { x: event.position?.x ?? 0, width: this.treeWidth };
           cx.stop_propagation();
         }))
-      .child(v_flex().id("ce-right").flex_1().min_w(0).min_h(0)
-        .when(this.tabs.length > 0, (el) => el.child(renderTabs({
-          tabs: this.tabs.map((tab) => ({
-            path: tab.path,
-            name: baseName(tab.path),
-            dirty: this.dirty.has(tab.path) || this.drafts[tab.path] !== undefined,
-          })),
-          active: this.active,
-          onSelect: (index, ecx) => this.activate(index, ecx),
-          onClose: (index, ecx) => this.closeTab(index, ecx),
-          onCloseOthers: (index, ecx) => this.closeOthers(index, ecx),
-          onContext: (index, ecx) => this.openTabMenu(index, ecx),
-        })))
-        .child(this.renderMain(cx, t)));
+      .child(h_flex().id("ce-right").flex_1().min_w(0).min_h(0).items_stretch()
+        .children(this.groups.map((g, gi) => this.renderGroup(g, gi, cx, t))));
 
     const bare = props()?.bare === true;
     return v_flex().id("code-editor").size_full().min_h(0).relative()
       .bg(t.background).text_color(t.foreground)
       .when(!bare, (el) => el.border_1().border_color(t.border).rounded(10))
       .track_focus(this.handle)
+      .key_context("CodeEditor")
       .on_key_down((event, cx) => this.onKey(event, cx))
-      .on_window_mouse_move((event, cx) => this.onWindowMove(event, cx))
+      .on_action("code-editor-find", (_e, cx) => this.shortcutFind(false, cx))
+      .on_action("code-editor-replace", (_e, cx) => this.shortcutFind(true, cx))
+      .on_action("code-editor-quick-open", (_e, cx) => { if (!this.quickOpen) this.openQuick(cx); })
+      .on_action("code-editor-save", (_e, cx) => { this.saveCurrent(cx); })
+      .on_action("code-editor-close-tab", (_e, cx) => { this.closeTab(this.active, cx); })
+      .on_window_mouse_move((event, cx) => {
+        if (event.bounds) this.rootBounds = { x: event.bounds.x, y: event.bounds.y, w: event.bounds.width, h: event.bounds.height };
+        this.onWindowMove(event, cx);
+      })
       .on_window_mouse_up("left", (_event, cx) => this.onWindowUp(cx))
       .child(this.renderTitle(cx, t))
       .child(this.renderToolbar(cx, t))
       .child(body)
+      .when(this.tabDrag?.active, (el) => el.child(this.renderDragGhost(t)))
       .when(this.quickOpen, (el) => el.child(this.renderQuick(cx, t)));
   }
 

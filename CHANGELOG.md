@@ -3,6 +3,19 @@
 > 本文件只在准备提交、发布到 GitHub 前更新，不随日常开发逐条追加。
 > 格式：`## vX.Y.Z — YYYY-MM-DD`，条目用中文，版本按从新到旧排列。
 
+## v0.1.7 — 2026-12-16
+
+- `code-editor`：多文件分栏（VS Code 风格）。右键页签「向右拆分」，或拖拽页签到某分栏编辑区左/右半侧拆分；拖到页签条则移动/重排。拖拽中显示跟随指针的页签预览、半区高亮和插入竖线落点；分栏等宽、空分栏自动移除、随会话保存。
+- `code-editor`：文件标题栏固定显示路径，未保存时出现「保存」按钮；编辑器标题栏新增全屏/还原图标（全屏 = 隐藏终端区、编辑器占满工作区）；`main-equalize` 的编辑器 panel `max` 放宽到 `100000`，避免全屏被夹住。
+- `code-editor`：顶部第二行改为「完整工作区路径 + 刷新 / 搜索 / 打开文件」三个图标；刷新在有页签时重载当前文件，无页签时刷新文件树。
+- `code-editor`：文件内查找 / 替换改为 VS Code 风格的右上角浮层（`Ctrl+F` / `Ctrl+H`），不再把正文往下推；含匹配计数、区分大小写、上一个/下一个、替换 / 全部替换，查找词取当前单行选区。
+- `code-editor`：快速打开（`Ctrl+P`、放大镜图标、文件树区域按 `Ctrl+F`），支持点击弹窗外区域关闭。
+- `code-editor`：编辑器内置的 `ctrl-f` / `ctrl-h` 会抢先消费按键，快捷键改用 `cx.bind_keys` + `CodeEditor && Editor/TextInput/Input` 多级 `key_context` 注册 `code-editor-find/replace/quick-open/save/close-tab` action，确保焦点在编辑器里也能命中。
+- `code-editor`：语法高亮语义色对齐 VS Code Dark+（关键字/布尔/常量=蓝、字符串=琥珀、数字=绿、函数=黄、类型=青、注释=灰、标点=近白）；`langFor` 补充 mdx/scss/sass/psm1/psd1/zsh/ksh/ini/cfg/conf/env/editorconfig/gitconfig/cpp 等扩展名映射，以及 Makefile、.env 等按文件名识别。
+- `code-editor`：页签三态区分（未选中=边框、悬停=边框 + hover 底色、选中=raised 底色 + 亮字），拖拽中的页签半透明。
+- `ce-tab-menu`：页签右键菜单新增「向右拆分」；非 active 分栏的页签也带上所属分栏，修复非 active 分栏右键菜单动作错位。
+- 文档：README / RECIPE / 安装指南更新上述交互；`docs/current-setup.md` 记录 panel `max` 取值。
+
 ## v0.1.6 — 2026-12-16
 
 - 修正 v0.1.5 的 `alt-v` 绑定：Herdr 不接管该组合键，远程终端仍无图片；撤回 `terminal.alt-v`，保留 `terminal.ctrl-v: terminal.paste_image`。

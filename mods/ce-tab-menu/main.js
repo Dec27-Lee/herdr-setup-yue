@@ -14,6 +14,7 @@ function menuEntries(p) {
     setShared("code-editor.menu", {
       action,
       index: p.index,
+      ...(Number.isInteger(p.group) ? { group: p.group } : {}),
       ...(mode ? { mode } : {}),
       at: Date.now(),
     });
@@ -46,6 +47,8 @@ function menuEntries(p) {
     closeOverlay(props().overlay);
   } });
   out.push({ label: "在文件树中定位", enabled: Boolean(p.revealable), run: bridge("reveal") });
+  out.push({ sep: true });
+  out.push({ label: "向右拆分", enabled: Boolean(p.canSplit), run: bridge("splitRight") });
   return out;
 }
 

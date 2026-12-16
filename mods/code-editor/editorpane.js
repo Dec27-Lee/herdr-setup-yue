@@ -1,10 +1,39 @@
 // 编辑区：EditorState 的唯一创建点 + 编辑器、冲突条、底部状态行的渲染。
 // 注意：d.ts 与 files/main.js 都表明 Editor/EditorState 属于 gpui-base，gpui-kit 不导出它们。
-import { div } from "gpui-kit";
-import { v_flex, h_flex, Editor, EditorState, TextView } from "gpui-base";
+import { div, svg } from "gpui-kit";
+import { v_flex, h_flex, Editor, EditorState, Input, TextView } from "gpui-base";
 import { theme, settings } from "herdr";
 import { isMarkdown, langFor } from "./pure.js";
 import { normalizeMode, previewTextOf } from "./mdpreview.js";
+
+// 语法配色对齐 VS Code Dark+ 的角色分配，颜色取自当前主题的 ANSI 调色板：
+// 关键字/常量/布尔=蓝，字符串与内联代码=琥珀，数字=浅绿，函数=黄，类型=青，变量=浅蓝，
+// 注释=灰，运算符/标点=近白，转义=黄；Markdown 标题/列表/链接=蓝、引用=灰。
+// 注意：Herdr 给 JSON 的键和字符串值都归类为 string（没有 property-name 语义键），
+// 两者同色；但布尔/常量、数字、标点现在与字符串明显区分。
+function syntaxColors(t) {
+  return {
+    keyword: t.ansi4,
+    string: t.ansi3,
+    comment: t.dim,
+    function: t.ansi11,
+    type: t.ansi2,
+    number: t.ansi10,
+    constant: t.ansi4,
+    variable: t.ansi12,
+    boolean: t.ansi4,
+    operator: t.foreground,
+    punctuation: t.foreground,
+    "string.escape": t.ansi11,
+    heading: t.ansi4,
+    strong: t.foreground,
+    emphasis: t.foreground,
+    code: t.ansi3,
+    quote: t.dim,
+    list: t.ansi4,
+    link: t.ansi4,
+  };
+}
 
 // §6.5：只在 createEditor 里创建 EditorState；renderEditor 永远不新建状态。
 export function createEditor(text, rel) {
@@ -21,7 +50,7 @@ export function createEditor(text, rel) {
     soft_wrap: isMarkdown(rel),
     tab_size: 2,
     hard_tabs: false,
-    syntax: { keyword: t.ansi5, string: t.ansi2, comment: t.dim, function: t.ansi4, type: t.ansi3, number: t.ansi1, constant: t.ansi6 },
+    syntax: syntaxColors(t),
   });
 }
 
@@ -30,8 +59,8 @@ const statusColor = (t, kind) => kind === "conflict" || kind === "error" ? t.ans
 
 // 冲突条按钮：带 id 的 div，颜色全部取自 theme()。
 // onClick 接收事件回调的 cx：render 捕获的 cx 渲染后即失效，不能用于异步操作。
-function action(id, label, t, onClick, solid) {
-  return div().id(id).h(24).px(10).flex().flex_none().items_center().rounded(6).text_size(12).cursor_pointer()
+function action(id, label, t, onClick, solid, k) {
+  return div().id(`${id}${k}`).h(24).px(10).flex().flex_none().items_center().rounded(6).text_size(12).cursor_pointer()
     .bg(solid ? t.solid : t.raised).text_color(solid ? t.solid_foreground : t.foreground)
     .when(!solid, el => el.border_1().border_color(t.border))
     .hover(s => s.bg(t.hover))
@@ -40,30 +69,82 @@ function action(id, label, t, onClick, solid) {
 }
 
 // 模式栏的分段按钮：id 固定，避免 GPUI 按位置识别；点击用事件自带的 cx。
-function modeButton(id, label, active, mode, ctx, t) {
-  return div().id(id).h(22).px(8).flex().items_center().rounded(5).text_size(11.5).cursor_pointer()
+function modeButton(id, label, active, mode, ctx, t, k) {
+  return div().id(`${id}${k}`).h(22).px(8).flex().items_center().rounded(5).text_size(11.5).cursor_pointer()
     .when(active, el => el.bg(t.selected).text_color(t.foreground))
     .when(!active, el => el.text_color(t.muted).hover(s => s.bg(t.hover)))
     .on_click((_e, cx) => { cx.stop_propagation(); ctx.onSetMode(mode, cx); })
     .child(label);
 }
 
-// 模式栏始终挂载（id 固定），非 markdown 收成 0 高、无边框、无子元素，
-// 避免条件插入导致相邻 Editor 的位置配对变化。
-function modeBar(ctx, t, mode) {
+// 文件标题栏：所有文件都显示（左侧路径）；有未保存改动时右侧出现保存图标；
+// markdown 额外带「源码 / 预览」分段。始终挂载、id 固定，避免条件插入导致相邻 Editor 的位置配对变化。
+// k 是分栏后缀：同一窗口并排多个编辑区时，各分栏的元素 id 必须互不相同。
+function saveButton(ctx, t, k) {
+  return div().id(`ce-save-file${k}`).h(22).px(7).flex().flex_none().items_center().gap(4).rounded(5).cursor_pointer()
+    .bg(t.solid).text_color(t.solid_foreground)
+    .hover(s => s.opacity(0.88))
+    .on_click((_e, cx) => { cx.stop_propagation(); ctx.onSave(cx); })
+    .child(svg("mods/code-editor/save.svg").size(12))
+    .child(div().text_size(11).child("保存"));
+}
+
+function fileBar(ctx, t, mode, k) {
   const markdown = Boolean(ctx.markdown);
-  return h_flex().id("ce-md-bar")
-    .when(markdown, el => el.h(30).flex_none().px(8).items_center().border_b(1).border_color(t.border))
-    .when(!markdown, el => el.h(0).flex_none())
-    .when(markdown, el => el
-      .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(ctx.rel ?? ""))
-      .child(h_flex().id("ce-mode-switch").flex_none().gap(2).items_center()
-        .child(modeButton("ce-mode-source", "源码", mode === "source", "source", ctx, t))
-        .child(modeButton("ce-mode-preview", "预览", mode === "preview", "preview", ctx, t))));
+  return h_flex().id(`ce-md-bar${k}`).h(30).flex_none().px(8).items_center().gap(8)
+    .border_b(1).border_color(t.border)
+    .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(ctx.rel ?? ""))
+    .when(Boolean(ctx.dirty), el => el.child(saveButton(ctx, t, k)))
+    .when(markdown, el => el.child(h_flex().id(`ce-mode-switch${k}`).flex_none().gap(2).items_center()
+      .child(modeButton("ce-mode-source", "源码", mode === "source", "source", ctx, t, k))
+      .child(modeButton("ce-mode-preview", "预览", mode === "preview", "preview", ctx, t, k))));
+}
+
+// 文件内查找/替换浮层（Ctrl+F / Ctrl+H）：像 VS Code 的 find widget 一样浮在编辑器右上角，
+// 不挤压编辑区；查找框 + 区分大小写 + 计数 + 上一个/下一个 + 关闭，展开后多出替换行。
+// 状态与 InputState 都由 main.js 持有。
+function findButton(id, label, tip, t, onClick, active, k) {
+  return div().id(`${id}${k}`).h(22).min_w(22).px(5).flex().flex_none().items_center().justify_center()
+    .rounded(5).text_size(11.5).cursor_pointer().tooltip(tip)
+    .when(active, el => el.bg(t.selected).text_color(t.foreground))
+    .when(!active, el => el.text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)))
+    .on_click((_e, cx) => { cx.stop_propagation(); onClick(cx); })
+    .child(label);
+}
+
+function findBar(ctx, t, k) {
+  const f = ctx.find;
+  const total = f.count ?? 0;
+  const countText = !f.query ? "" : total ? `${f.index >= 0 ? f.index + 1 : 0}/${total}` : "无结果";
+  const input = (id, state) => div().id(id).key_context("CodeEditor").flex_none()
+    .child(Input.new(state).h(24).w(190).px(6).rounded(5)
+      .border_1().border_color(t.input).bg(t.background).text_size(12).text_color(t.foreground));
+  // 浮层盖在内容之上：点击浮层自身（含空白）不冒泡到分栏，避免焦点被编辑器抢走。
+  return v_flex().id(`ce-find${k}`).key_context("CodeEditor").absolute().top(6).right(18).w(400)
+    .gap(2).p(4).rounded(6).bg(t.popover).border_1().border_color(t.border).shadow_lg()
+    .on_mouse_down("left", (_e, ecx) => ecx.stop_propagation())
+    .child(h_flex().id(`ce-find-row${k}`).h(32).flex_none().px(4).gap(6).items_center()
+      .child(div().id(`ce-find-toggle-expand${k}`).h(22).w(18).flex().flex_none().items_center().justify_center()
+        .rounded(4).cursor_pointer().text_size(10).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
+        .on_click((_e, cx) => { cx.stop_propagation(); f.onToggleReplace(cx); })
+        .child(f.replaceOpen ? "▾" : "▸"))
+      .child(f.input ? input(`ce-find-input${k}`, f.input) : div().w(200))
+      .child(findButton("ce-find-case", "Aa", "区分大小写", t, (cx) => f.onToggleCase(cx), f.caseSensitive, k))
+      .child(div().flex_none().min_w(44).text_size(11).text_color(total ? t.dim : t.ansi1).child(countText))
+      .child(findButton("ce-find-prev", "↑", "上一个 (Shift+Enter)", t, (cx) => f.onPrev(cx), false, k))
+      .child(findButton("ce-find-next", "↓", "下一个 (Enter)", t, (cx) => f.onNext(cx), false, k))
+      .child(div().flex_1())
+      .child(findButton("ce-find-close", "✕", "关闭 (Esc)", t, (cx) => f.onClose(cx), false, k)))
+    .when(f.replaceOpen, (el) => el.child(h_flex().id(`ce-find-replace-row${k}`).h(30).flex_none().px(4).gap(6).items_center()
+      .child(div().w(18).flex_none())
+      .child(f.replaceInput ? input(`ce-replace-input${k}`, f.replaceInput) : div().w(200))
+      .child(action("ce-replace-one", "替换", t, (cx) => f.onReplace(cx), false, k))
+      .child(action("ce-replace-all", "全部替换", t, (cx) => f.onReplaceAll(cx), true, k))));
 }
 
 export function renderEditor(ctx) {
   const t = theme(), font = settings();
+  const k = ctx.key != null ? `-${ctx.key}` : "";
   const kind = ctx.status?.kind ?? "clean";
   const message = ctx.status?.message || STATUS[kind] || "";
   const pos = `${ctx.line ?? "-"}:${ctx.column ?? "-"}`;
@@ -71,23 +152,31 @@ export function renderEditor(ctx) {
   const mode = normalizeMode(ctx.mode, markdown);
   // 切换模式不重建 EditorState（由 main.js 持有）；预览文本是编辑器里的最新内容。
   const content = markdown && mode === "preview"
-    ? v_flex().id("ce-md-preview").flex_1().min_h(0).w_full().overflow_y_scrollbar().p(16)
+    ? v_flex().id(`ce-md-preview${k}`).flex_1().min_h(0).w_full().overflow_y_scrollbar().p(16)
       .bg(t.background).text_color(t.foreground).text_size(13.5)
-      .child(TextView.markdown("ce-md-text", previewTextOf(ctx.previewText)).w_full().selectable(true))
-    : Editor.new(ctx.state).id("ce-editor").font_family(font.font_family).text_size(font.font_size).flex_1().min_h(0);
-  return v_flex().id("code-editor-pane").flex_1().min_w(0).min_h(0)
+      .child(TextView.markdown(`ce-md-text${k}`, previewTextOf(ctx.previewText)).w_full().selectable(true))
+    : v_flex().id(`ce-editor-wrap${k}`).key_context("CodeEditor").flex_1().min_h(0)
+      .child(v_flex().id(`ce-editor-wrap-editor${k}`).key_context("Editor").flex_1().min_h(0)
+        .child(v_flex().id(`ce-editor-wrap-input${k}`).key_context("TextInput").flex_1().min_h(0)
+          .child(v_flex().id(`ce-editor-wrap-input2${k}`).key_context("Input").flex_1().min_h(0)
+            .child(Editor.new(ctx.state).id(`ce-editor${k}`).font_family(font.font_family).text_size(font.font_size).flex_1().min_h(0)))));
+  // 查找浮层与编辑内容同层：stage 相对定位，浮层绝对定位在右上角，编辑器不再被查找条往下推。
+  const stage = v_flex().id(`ce-editor-stage${k}`).relative().flex_1().min_h(0).w_full()
+    .child(content)
+    .when(Boolean(ctx.find?.open), el => el.child(findBar(ctx, t, k)));
+  return v_flex().id(`code-editor-pane${k}`).key_context("CodeEditor").flex_1().min_w(0).min_h(0)
     .bg(t.background).text_color(t.foreground).text_size(13)
-    .when(kind === "conflict", el => el.child(h_flex().id("ce-conflict").h(40).flex_none().px(10).gap(8).items_center()
+    .when(kind === "conflict", el => el.child(h_flex().id(`ce-conflict${k}`).h(40).flex_none().px(10).gap(8).items_center()
       .bg(t.raised).border_b(1).border_color(t.ansi1)
       .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.ansi1).child("外部已修改"))
-      .child(action("ce-reload", "重新加载", t, (cx) => ctx.onReload(cx), false))
-      .child(action("ce-overwrite", "覆盖保存", t, (cx) => ctx.onOverwrite(cx), true))
-      .child(action("ce-dismiss", "忽略", t, (cx) => ctx.onDismissConflict(cx), false))))
-    .child(modeBar(ctx, t, mode))
+      .child(action("ce-reload", "重新加载", t, (cx) => ctx.onReload(cx), false, k))
+      .child(action("ce-overwrite", "覆盖保存", t, (cx) => ctx.onOverwrite(cx), true, k))
+      .child(action("ce-dismiss", "忽略", t, (cx) => ctx.onDismissConflict(cx), false, k))))
+    .child(fileBar(ctx, t, mode, k))
     // 稳定 id：切工作区/冲突条增删会让元素位置变化，无 id 时 GPUI 按位置识别，
     // 会把“Editor 被无 handler 元素替换”判成 on_mouse_up handler 变化而拒绝重渲染。
-    .child(content)
-    .child(h_flex().id("ce-status").h(24).flex_none().px(10).gap(8).items_center()
+    .child(stage)
+    .child(h_flex().id(`ce-status${k}`).h(24).flex_none().px(10).gap(8).items_center()
       .bg(t.chrome).border_t(1).border_color(t.border)
       .child(div().min_w(0).truncate().text_size(11).text_color(t.muted).child(ctx.rel ?? ""))
       .when(Boolean(message), el => el.child(div().flex_none().text_size(11).text_color(statusColor(t, kind)).child(message)))
