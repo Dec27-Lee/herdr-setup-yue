@@ -3,6 +3,11 @@
 > 本文件只在准备提交、发布到 GitHub 前更新，不随日常开发逐条追加。
 > 格式：`## vX.Y.Z — YYYY-MM-DD`，条目用中文，版本按从新到旧排列。
 
+## v0.1.11 — 2026-12-17
+
+- `install.ps1` / `verify.ps1`：修复 `herdr-app check` 通过却被判为失败。`herdr-app.exe` 是 GUI 子系统程序，裸调用时 PowerShell 不等待进程结束、`$LASTEXITCODE` 为 `$null`，`$null -ne 0` 恒成立；改用 `cmd /c` 包装（输出合并、同步等待、退出码可靠），并以输出里的 `check passed` 兜底。同时避免 `$ErrorActionPreference = 'Stop'` 下 check 的 stderr 报错变成提前终止的 `NativeCommandError`。
+- `install.ps1` / `verify.ps1`：脚本注释改为 ASCII。文件是 UTF-8 无 BOM，Windows PowerShell 5.1 按 ANSI 解码，中文注释会打乱后续行（实测把下一行吞进注释，变量未赋值），注释里已写明原因。
+
 ## v0.1.10 — 2026-12-17
 
 - `win-toast`：agent 状态通知文案中文化。标题「工作区 · 标签」（space 名 + tab 名），正文「状态 · 终端标题」（「需要你处理」/「已完成」+ agent 报告的终端标题）；状态从 Herdr 通知标题判断（`needs you` → 需要你处理，`finished` → 已完成），不依赖实时 `agent.status`；详情依次从 `agents()`、`panes()`/`spaces()`、原文 body 的 `space / tab` 解析。应用错误等其他通知保持 Herdr 原文。

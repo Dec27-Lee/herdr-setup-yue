@@ -121,8 +121,21 @@ if (-not $SkipVerify) {
     else {
         foreach ($m in $mods) {
             Write-Step "check mods/$m"
-            & herdr-app check (Join-Path $Target "mods\$m")
-            if ($LASTEXITCODE -ne 0) { throw "herdr-app check failed: $m" }
+            # herdr-app.exe is a GUI-subsystem program: a plain call returns at once,
+            # so $LASTEXITCODE is $null and a passing check looks like a failure.
+            # Its errors also go to stderr, which becomes a terminating
+            # NativeCommandError under $ErrorActionPreference = 'Stop'.
+            # Wrap with cmd /c: merged output, real wait, reliable exit code.
+            # Keep these comments ASCII: this file is UTF-8 without a BOM and
+            # Windows PowerShell 5.1 decodes it as ANSI, garbling CJK and
+            # swallowing the following line.
+            $checkLine = 'herdr-app check "' + (Join-Path $Target "mods\$m") + '" 2>&1'
+            $checkText = (& cmd.exe /c $checkLine | Out-String).Trim()
+            $checkCode = $LASTEXITCODE
+            if ($checkText) { Write-Host $checkText }
+            if ($checkCode -ne 0 -and $checkText -notmatch 'check passed') {
+                throw "herdr-app check failed: $m"
+            }
         }
         $statusRaw = & herdr-app status | Out-String
         $status = $null
