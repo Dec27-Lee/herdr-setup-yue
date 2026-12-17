@@ -999,7 +999,7 @@ const name = p.name || p.title
 
 | 现象 | 处理 |
 |---|---|
-| 侧栏不见了 | `Alt+E` 或右上角「文件树」按钮；再不行 `herdr-app do layout.show --id panel` |
+| 侧栏不见了 | `Alt+E` 或右上角「文件」按钮（`+` 右边）；再不行 `herdr-app do layout.show --id panel` |
 | 树停在「Loading files…」 | 等 5 秒看门狗自动重试；仍不行点工具栏「重新加载」；检查 `herdr-app status` 的 errors |
 | 文件夹点了不展开 | 通常 8 秒内会显示「展开超时」提示，再点一次；若频繁出现，检查 `hc exec` 是否可用（`hc --version`） |
 | 点击全部无反应但树能显示 | 一般是 mod 渲染异常，`herdr-app status` 看 errors；或重载 mod（保存任一文件） |

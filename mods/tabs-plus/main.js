@@ -1,5 +1,6 @@
 // Derived from Herdr's built-in "tabs" mod (0.1.21), Apache-2.0.
-// Modified by Yue: a Files toggle button between + and the window buttons.
+// Modified by Yue: a file-tree toggle right of +, and the shipped Files/Changes
+// buttons hidden while code-editor owns the panel column.
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, ScrollHandle } from "gpui-base";
 import { spaces, panes, run, openOverlay, theme, window, shared, layout, settings } from "herdr";
@@ -11,6 +12,16 @@ function find(node, id) {
     if (found) return found;
   }
   return null;
+}
+
+// 布局里是否挂了某个 mod。code-editor 占用 panel 列时，自带的 Files/Changes
+// 没有 panel-body 这个 stack 可切，按钮点了只会报错。
+function hasMod(node, name) {
+  if (!node || typeof node !== "object") return false;
+  if (node.content?.mod === name) return true;
+  for (const child of node.children ?? []) if (hasMod(child, name)) return true;
+  for (const child of node.floating ?? []) if (hasMod(child, name)) return true;
+  return false;
 }
 
 // Same as the agents mod: drops a status glyph, keeps a leading bracket or quote.
@@ -132,7 +143,9 @@ export default class Tabs extends View {
       : 10;
     const panel = find(root, "panel"), body = find(root, "panel-body");
     const enabled = shared("workspace.panels") ?? ["files", "changes"];
-    this.syncPanel(space, panel, body, enabled);
+    // code-editor 占了 panel 列：面板显隐和按 space 记忆都归它，tabs-plus 不再插手。
+    const codeEditor = hasMod(root, "code-editor");
+    if (!codeEditor) this.syncPanel(space, panel, body, enabled);
     const panelButton = (id, label, icon) => {
       const on = panel && !panel.hidden && body?.active === id;
       return h_flex().id(`panel-${id}`).h(26).px(8).gap(5).flex_none().items_center().rounded(6)
@@ -143,7 +156,7 @@ export default class Tabs extends View {
           else { run("layout.select", { stack: "panel-body", child: id }); run("layout.show", { id: "panel" }); }
         }).child(svg(icon).size(14)).child(label);
     };
-    // 文件树开关：放在「+」和窗口按钮组的左边，点击切换右侧 code-editor 侧栏。
+    // 文件开关：放在「+」右边、窗口按钮组的左边，点击切换右侧 code-editor 侧栏。
     // 面板状态直接读布局里 id 为 panel 的列：展开（显示）时高亮，收起时不高亮。
     const panelHidden = panel?.hidden === true;
     const togglePanel = () => run("layout.toggle", { id: "panel" });
@@ -153,14 +166,14 @@ export default class Tabs extends View {
       .child(h_flex().id("tab-scroll").flex_1().min_w(0).h_full().items_center().gap(3).overflow_x_scrollbar().track_scroll(this.scroll)
         .on_size_change((_size, cx) => { if (active >= 0) { this.scroll.scroll_to_item(active); cx.notify(); } })
         .children(shown.map(item)))
+      .child(button("tab-new", "+", () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 })))
       .child(h_flex().id("ce-toggle").h(26).px(8).gap(5).flex_none().items_center().rounded(6)
         .text_size(12).bg(panelHidden ? t.chrome : t.solid).text_color(panelHidden ? t.muted : t.solid_foreground)
         .hover(s => s.bg(t.hover).text_color(t.foreground)).on_mouse_down("left", stop)
         .on_click(togglePanel)
-        .child(panelHidden ? "📁" : "📂").child("文件树"))
-      .child(button("tab-new", "+", () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 })))
-      .when(enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))
-      .when(enabled.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg")))
+        .child(panelHidden ? "📁" : "📂").child("文件"))
+      .when(!codeEditor && enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))
+      .when(!codeEditor && enabled.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg")))
       .when(w?.buttons, el => el.child(button("minimize", w.platform === "windows" ? svg("mods/tabs-plus/win-min.svg").size(16) : "−", () => run("window.minimize")))
         .child(button("maximize", w.platform === "windows" ? svg(`mods/tabs-plus/${w.maximized ? "win-restore" : "win-max"}.svg`).size(16) : "□", () => run("window.maximize")))
         .child(button("close-window", w.platform === "windows" ? svg("mods/tabs-plus/win-close.svg").size(16) : svg("mods/pane/close.svg").size(13), () => run("window.close"))));

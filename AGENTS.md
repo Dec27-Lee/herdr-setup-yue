@@ -53,7 +53,7 @@ cd herdr-setup-yue
 | `mods/code-editor/` | 右侧文件树 + 多页签编辑器 + Markdown 预览 + 链接跳转 |
 | `mods/ce-tab-menu/` | 页签右键菜单（code-editor 必需） |
 | `mods/pane-equalize/` | 克隆自内置 `pane`：自动均分、终端标题优先、焦点跟随鼠标 |
-| `mods/tabs-plus/` | 克隆自内置 `tabs`：`+` 与窗口按钮之间加「文件树」按钮 |
+| `mods/tabs-plus/` | 克隆自内置 `tabs`：`+` 右边加「文件」按钮（侧栏开关）；挂载 code-editor 时隐藏自带的 Files/Changes 按钮 |
 | `mods/win-toast/` | 把 Herdr 通知转发到 Windows 通知中心（仅 Windows） |
 | `themes/vercel-soft.json` | 当前主题 |
 | `fragments/` | `settings.json` / `keys.json` 的合并片段 |

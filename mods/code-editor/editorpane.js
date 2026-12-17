@@ -151,9 +151,10 @@ export function renderEditor(ctx) {
   const markdown = Boolean(ctx.markdown);
   const mode = normalizeMode(ctx.mode, markdown);
   // 切换模式不重建 EditorState（由 main.js 持有）；预览文本是编辑器里的最新内容。
+  // 背景由外层容器提供：bare 时是布局里终端 pane 的卡片底色，非 bare 时是 code-editor 自己的实心底色。
   const content = markdown && mode === "preview"
     ? v_flex().id(`ce-md-preview${k}`).flex_1().min_h(0).w_full().overflow_y_scrollbar().p(16)
-      .bg(t.background).text_color(t.foreground).text_size(13.5)
+      .text_color(t.foreground).text_size(13.5)
       .child(TextView.markdown(`ce-md-text${k}`, previewTextOf(ctx.previewText)).w_full().selectable(true))
     : v_flex().id(`ce-editor-wrap${k}`).key_context("CodeEditor").flex_1().min_h(0)
       .child(v_flex().id(`ce-editor-wrap-editor${k}`).key_context("Editor").flex_1().min_h(0)
@@ -165,7 +166,7 @@ export function renderEditor(ctx) {
     .child(content)
     .when(Boolean(ctx.find?.open), el => el.child(findBar(ctx, t, k)));
   return v_flex().id(`code-editor-pane${k}`).key_context("CodeEditor").flex_1().min_w(0).min_h(0)
-    .bg(t.background).text_color(t.foreground).text_size(13)
+    .text_color(t.foreground).text_size(13)
     .when(kind === "conflict", el => el.child(h_flex().id(`ce-conflict${k}`).h(40).flex_none().px(10).gap(8).items_center()
       .bg(t.raised).border_b(1).border_color(t.ansi1)
       .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.ansi1).child("外部已修改"))

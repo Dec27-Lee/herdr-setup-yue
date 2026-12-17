@@ -96,7 +96,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 2. 用 `herdr-app do mod.clone --name pane --as pane-equalize`（或 `tabs` → `tabs-plus`）拿一份新克隆。
 3. 把本仓库保留的改动移植过去：
    - `pane-equalize`：pane 增减时 `layout.resize { weight: 1 }`、标题优先 `p.name` → `p.title` → 程序名、焦点跟随鼠标与 `focusLook`。
-   - `tabs-plus`：`+` 与窗口按钮之间的「文件树」按钮（`layout.toggle { id: "panel" }`）。
+   - `tabs-plus`：`+` 右边的「文件」按钮（`layout.toggle { id: "panel" }`）；挂载 code-editor 时用 `hasMod` 隐藏自带的 Files/Changes 按钮并跳过 `syncPanel`。
 4. 更新 `mod.json` 的 `cloned_from`、文件头的衍生声明、`NOTICE` 里的上游版本。
 5. `herdr-app check`、实际界面验证，再 `npm run sync`。
 

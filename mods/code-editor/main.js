@@ -35,6 +35,32 @@ const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
 function withAlpha(c, aa) {
   return typeof c === "string" && /^#[0-9a-fA-F]{6}$/.test(c) ? c + aa : c;
 }
+// 布局里终端 tab 的 pane 样式（背景、边框、圆角、间距）。侧栏挂成 panel 时直接复用，
+// 外观只在一处（布局的 content.pane）维护，改终端卡片时侧栏自动跟随。
+function findPaneStyle(node) {
+  if (!node || typeof node !== "object") return null;
+  if (node.content?.pane) return node.content.pane;
+  for (const child of node.children ?? []) {
+    const pane = findPaneStyle(child);
+    if (pane) return pane;
+  }
+  return null;
+}
+// #rrggbb[aa] → { r, g, b, a }；解析失败返回 null。
+function parseHex(c) {
+  const m = /^#([0-9a-fA-F]{6})([0-9a-fA-F]{2})?$/.exec(String(c ?? ""));
+  if (!m) return null;
+  return {
+    r: parseInt(m[1].slice(0, 2), 16), g: parseInt(m[1].slice(2, 4), 16), b: parseInt(m[1].slice(4, 6), 16),
+    a: m[2] ? parseInt(m[2], 16) / 255 : 1,
+  };
+}
+// parseHex 的结果写回 #rrggbbaa。
+function toHex(c) {
+  if (!c) return null;
+  const h = (v) => clamp(Math.round(v), 0, 255).toString(16).padStart(2, "0");
+  return `#${h(c.r)}${h(c.g)}${h(c.b)}${h(c.a * 255)}`;
+}
 // 窗口事件坐标是窗口物理像素，布局 px 是 zoom 1 下的逻辑像素：两者换算除以 zoom。
 function zoomOf() {
   try { return Number(settings()?.zoom) || 1; } catch { return 1; }
@@ -2370,9 +2396,23 @@ export default class CodeEditor extends View {
         .children(this.groups.map((g, gi) => this.renderGroup(g, gi, cx, t))));
 
     const bare = props()?.bare === true;
-    return v_flex().id("code-editor").size_full().min_h(0).relative()
-      .bg(t.background).text_color(t.foreground)
-      .when(!bare, (el) => el.border_1().border_color(t.border).rounded(10))
+    // bare：和终端卡片完全同构——布局里 pane.background 打底，主题 background 以
+    // terminal_opacity 盖在上面；边框、圆角、裁剪也都取自 content.pane。样式只在布局一处维护。
+    const lyt = bare ? layout() : null;
+    const pane = findPaneStyle(lyt);
+    const termOpacity = Number(lyt?.terminal_opacity);
+    const surface = parseHex(t.background);
+    if (surface) surface.a = clamp(Number.isFinite(termOpacity) ? termOpacity : 1, 0, 1);
+    const surfaceBg = toHex(surface);
+    const paneBg = pane?.background ?? t.background;
+    const cardBorder = pane?.border ?? null;
+    const cardWidth = Number.isFinite(cardBorder?.width) ? cardBorder.width : 1;
+    const cardColor = cardBorder?.color ?? t.border;
+    const cardRadius = Number.isFinite(pane?.radius) ? pane.radius : 10;
+    const root = v_flex().id("code-editor").size_full().min_h(0).relative()
+      .text_color(t.foreground)
+      .when(bare, (el) => el.bg(paneBg).border(cardWidth).border_color(cardColor).rounded(cardRadius).overflow_hidden())
+      .when(!bare, (el) => el.bg(t.background).border_1().border_color(t.border).rounded(10))
       .track_focus(this.handle)
       .key_context("CodeEditor")
       .on_key_down((event, cx) => this.onKey(event, cx))
@@ -2385,12 +2425,25 @@ export default class CodeEditor extends View {
         if (event.bounds) this.rootBounds = { x: event.bounds.x, y: event.bounds.y, w: event.bounds.width, h: event.bounds.height };
         this.onWindowMove(event, cx);
       })
-      .on_window_mouse_up("left", (_event, cx) => this.onWindowUp(cx))
-      .child(this.renderTitle(cx, t))
-      .child(this.renderToolbar(cx, t))
-      .child(body)
-      .when(this.tabDrag?.active, (el) => el.child(this.renderDragGhost(t)))
-      .when(this.quickOpen, (el) => el.child(this.renderQuick(cx, t)));
+      .on_window_mouse_up("left", (_event, cx) => this.onWindowUp(cx));
+    const layers = [
+      this.renderTitle(cx, t),
+      this.renderToolbar(cx, t),
+      body,
+    ];
+    const overlays = [
+      ...(this.tabDrag?.active ? [this.renderDragGhost(t)] : []),
+      ...(this.quickOpen ? [this.renderQuick(cx, t)] : []),
+    ];
+    // 第二层背景只包内容；浮层仍是绝对定位，参照根节点。
+    // 叠两层主题背景：终端卡片里主题背景也出现两次（终端默认背景 + 程序内容层各一层），
+    // 所以终端透出只有约 10%；侧栏同步叠两次，观感和终端一致。
+    if (bare && surfaceBg) {
+      return root.child(v_flex().id("ce-surface").flex_1().min_h(0).w_full().bg(surfaceBg)
+        .child(v_flex().id("ce-surface2").flex_1().min_h(0).w_full().bg(surfaceBg)
+          .children(layers).children(overlays)));
+    }
+    return root.children(layers).children(overlays);
   }
 
   async selfTest() {

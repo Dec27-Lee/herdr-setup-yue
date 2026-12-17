@@ -9,7 +9,7 @@
       mod.json main.js io.js pure.js tree.js tabs.js editorpane.js mdpreview.js link.js tests/pure.test.mjs
     mods/ce-tab-menu/     页签右键菜单（code-editor 以 popup 打开，必需）
       mod.json main.js
-    mods/tabs-plus/       克隆自内置 tabs，在 + 与窗口按钮组之间加了「文件树」按钮
+    mods/tabs-plus/       克隆自内置 tabs，在 + 右边加了「文件」按钮（侧栏开关），并隐藏自带的 Files/Changes
       mod.json main.js win-*.svg
     mods/win-toast/       可选：把 Herdr 的应用内通知转发到 Windows 通知中心
       mod.json main.js
@@ -26,7 +26,7 @@ gpui-kit.d.ts、jsconfig.json 由 Herdr 启动时自动生成，未打包。
    （props.bare: true，size.px 520 / min 280 / max 100000——max 要足够大，
    否则标题栏的全屏按钮会被 max 夹住；不要用 stack
    （个人 mod 作为 stack 的 active 子项会在启动时被自动隐藏）。
-   页签块 content.mod 改为 tabs-plus（可选，为了文件树按钮）。
+   页签块 content.mod 改为 tabs-plus（可选，为了「文件」按钮）。
    根节点 link_handlers 加 "code-editor"（不写也行，Herdr 会自动加）。
 3. keys.json 的 global 段合并 `fragments/keys-fragment.json`（alt-e 开关侧栏）。
 4. 验证：
@@ -50,13 +50,15 @@ gpui-kit.d.ts、jsconfig.json 由 Herdr 启动时自动生成，未打包。
 | 刷新 | 顶部第二行的刷新图标：有页签时从磁盘重载当前文件，无页签时刷新文件树 |
 | 全屏 / 还原 | 标题栏左侧第二个图标：全屏时隐藏终端区、编辑器占满工作区；再点还原原宽度 |
 | 多文件分栏（拆分） | 右键页签 →「向右拆分」；或拖拽页签：拖到某分栏编辑区的左/右半边，松手就在那一侧拆出新分栏；拖到其他分栏的页签条则移动/重排页签。拖拽中跟随指针显示页签预览，编辑区按左/右半显示高亮落点，页签条显示插入竖线。分栏等宽排布，空分栏自动收掉，分栏布局随会话保存 |
-| 侧栏开关 | Alt+E；或右上角「文件树」按钮（展开时高亮）；或标题栏最右的收起图标；或命令面板。显隐按 space 记忆：切换 space 时恢复该 space 上次的开关状态 |
+| 侧栏开关 | Alt+E；或右上角「文件」按钮（`+` 右边，展开时高亮）；或标题栏最右的收起图标；或命令面板。显隐按 space 记忆：切换 space 时恢复该 space 上次的开关状态 |
 | 终端跳转 | 终端文本里 Ctrl+点击 path:line[:col] |
 | 页签右键菜单 | 在页签上右键：关闭 / 关闭其他 / 关闭右侧 / 关闭已保存 / 全部关闭 / 复制路径 / 复制相对路径 /（md）打开预览或返回源码 / 在文件资源管理器中显示 / 在文件树中定位 |
 | Markdown 阅读 | .md/.markdown/.mdx 默认按窗口宽度自动换行；文件标题栏切「源码 / 预览」 |
 | 在树中定位 | 页签右键 →「在文件树中定位」：展开上级文件夹、滚动到该行并短暂高亮 |
 
 页签宽度固定：选中/悬停/未保存标记都不会改变页签尺寸，切换时不抖动。
+
+侧栏卡片外观跟随终端：挂成布局的 panel（`bare: true`）时，根节点直接读布局里终端 tab 的 `content.pane`（背景、边框、圆角），背景和终端一样叠层——`pane.background` 打底，主题 `background` 以 `terminal_opacity` 叠两层（终端里主题背景在默认背景和内容层各出现一次，实测整体透出约 9%），最后按圆角裁剪内部条带。改终端卡片样式只需要改布局一处，侧栏自动跟随；找不到 pane 配置时回退到主题的 `background`。
 批量关闭（关闭其他/右侧/已保存/全部）遇到未保存页签会要求再执行一次确认。
 
 ## 已知限制

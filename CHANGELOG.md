@@ -3,6 +3,14 @@
 > 本文件只在准备提交、发布到 GitHub 前更新，不随日常开发逐条追加。
 > 格式：`## vX.Y.Z — YYYY-MM-DD`，条目用中文，版本按从新到旧排列。
 
+## v0.1.8 — 2026-12-17
+
+- `tabs-plus`：切换侧栏的按钮从 `+` 左侧移到 `+` 右侧，文案「文件树」改为「文件」。
+- `tabs-plus`：布局挂载 `code-editor` 时隐藏 Herdr 自带的 Files / Changes 两个面板按钮（它们依赖 `panel-body` stack，被 code-editor 占用后点击只会报错），并跳过自带的 `syncPanel`，面板显隐和按 space 记忆全部交给 code-editor；没有 code-editor 时两个按钮照常显示。
+- `code-editor`：作为 panel（`bare: true`）时卡片外观直接复用布局里终端 tab 的 `content.pane`——背景、边框、圆角都跟随终端卡片，并按该圆角裁剪内部页签条和状态栏；样式只在布局一处（`content.pane` / `terminal_opacity`）维护。
+- `code-editor`：背景按终端的叠层结构还原（`pane.background` + 两层主题背景 @ `terminal_opacity`），实测与终端卡片一样透出约 9% 的背景图；内部编辑器不再画自己的不透明底色。
+- 文档：README / RECIPE / AGENTS / CLAUDE / 安装指南 / 更新指南同步按钮位置、名称与侧栏外观机制。
+
 ## v0.1.7 — 2026-12-16
 
 - `code-editor`：多文件分栏（VS Code 风格）。右键页签「向右拆分」，或拖拽页签到某分栏编辑区左/右半侧拆分；拖到页签条则移动/重排。拖拽中显示跟随指针的页签预览、半区高亮和插入竖线落点；分栏等宽、空分栏自动移除、随会话保存。
