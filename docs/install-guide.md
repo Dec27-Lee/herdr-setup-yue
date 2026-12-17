@@ -827,12 +827,13 @@ const name = p.name || p.title
 
 配合已有的 `"ctrl-shift-c": "terminal.copy"`、`"ctrl-shift-v": "terminal.paste"` 使用。
 
-> **建议必须保持关闭**：`settings.json` 写 `"copy_on_select": false`（Herdr 默认是 `true`）。开启后选中即写系统剪贴板，拖选或调整选区时会反复覆盖剪贴板，影响其他程序的粘贴、剪贴板管理器和跨机剪贴板，容易带出连带问题。关闭后仍可用 `Ctrl+C` 复制。
+> **建议必须保持关闭**：`settings.json` 写 `"copy_on_select": false`（Herdr 默认是 `true`）。开启后选中即写系统剪贴板，拖选或调整选区时会反复覆盖剪贴板，影响其他程序的粘贴、剪贴板管理器和跨机剪贴板，容易带出连带问题。关闭后仍可用 `Ctrl+C` 复制。注意这只管 Herdr 自己的选区，Claude Code 的选中复制要在它自己那边关（见下方「两个行为要知道」）。
 
 **两个行为要知道**：
 
 - **复制会清掉选区**。所以连按两次 `Ctrl+C`：第一次复制，第二次就是中断，不会重复复制同一段。
 - **`copy_on_select` 必须为 `false`**（本机当前值）：选中本身不写剪贴板，必须再按 `Ctrl+C`。设为 `true` 则一松开鼠标就复制，`Ctrl+C` 只用于「没选中时的中断」。
+- **Claude Code 要另外关一次**：它全屏 TUI 自己接管鼠标，自带 Copy on select 且默认开启，Windows 本地直接写系统剪贴板、不经过终端，所以 Herdr 的 `copy_on_select: false` 管不到它。现象是拖选后出现 `copied N chars to clipboard`、选区高亮也不是主题色。在 `/config` 关掉，或给全局 `~/.claude.json` 顶层写 `"copyOnSelect": false`（热加载生效，不用重启）。
 
 **验证**：拖选一段文字 → `Ctrl+C` → 粘到别处；不选任何东西 → `Ctrl+C` → 终端出现 `^C` 并中断当前命令。
 

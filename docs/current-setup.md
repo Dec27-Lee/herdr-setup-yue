@@ -41,6 +41,8 @@
 
 本机另有 `copy_on_select: false`（**建议必须保持关闭**：开启后选中即写系统剪贴板，拖选或调整选区会反复覆盖剪贴板；关闭后按 `Ctrl+C` 复制）和 `sounds.enabled: true`。`copy_on_select` 不随片段发布，但安装后应确认它是 `false`；`sounds.enabled` 属个人习惯。
 
+`copy_on_select` 只管 Herdr 自己的选区。Claude Code 全屏 TUI 自己接管鼠标、自带选中复制，本机已在全局 `~/.claude.json` 写 `"copyOnSelect": false` 关掉（热加载生效）；它默认开启，不经终端直接写系统剪贴板，Herdr 侧任何开关都拦不住。换机器或升级后要单独确认这一项。
+
 ## `keys.json` 受管值
 
 | 键 | 动作 |
@@ -60,7 +62,7 @@
 | `ce-tab-menu` | 页签右键菜单（code-editor 必需） |
 | `pane-equalize` | 自动均分、终端标题优先、焦点跟随（当前关闭） |
 | `tabs-plus` | 标签栏 + 文件树按钮 |
-| `win-toast` | Herdr 通知转发到 Windows 通知中心 |
+| `win-toast` | Herdr 通知转发到 Windows 通知中心；文案 = 工作区 · 标签 + 状态 · 终端标题，转发状态默认 blocked + done（`shared("win-toast.kinds")` 可改） |
 
 ## 不入库的本机内容
 

@@ -14,7 +14,7 @@ Yue（GitHub: [@Dec27-Lee](https://github.com/Dec27-Lee)）的 Herdr 个人配�
 - **主题 `vercel-soft`**：Vercel 风格深色皮肤。
 - **给 AI 读的说明**：`AGENTS.md`、`manifest.json`，以及每个 mod 的 `RECIPE.md`。
 
-> **使用前提**：`settings.json` 的 `copy_on_select` 建议必须保持 `false`（关闭选中复制）。开启后拖选会反复覆盖系统剪贴板，影响其他程序粘贴、剪贴板管理器和跨机剪贴板，容易带出连带问题；关闭后仍可用 `Ctrl+C` 复制。
+> **使用前提**：`settings.json` 的 `copy_on_select` 建议必须保持 `false`（关闭选中复制）。开启后拖选会反复覆盖系统剪贴板，影响其他程序粘贴、剪贴板管理器和跨机剪贴板，容易带出连带问题；关闭后仍可用 `Ctrl+C` 复制。这只管 Herdr 自己的选区——Claude Code 全屏 TUI 自带选中复制（`copyOnSelect`，默认开）并直接写系统剪贴板，要另外在它的 `/config` 或 `~/.claude.json` 里关。
 
 ## 安装
 

@@ -54,11 +54,13 @@ cd herdr-setup-yue
 | `mods/ce-tab-menu/` | 页签右键菜单（code-editor 必需） |
 | `mods/pane-equalize/` | 克隆自内置 `pane`：自动均分、终端标题优先、焦点跟随鼠标 |
 | `mods/tabs-plus/` | 克隆自内置 `tabs`：`+` 右边加「文件」按钮（侧栏开关）；挂载 code-editor 时隐藏自带的 Files/Changes 按钮 |
-| `mods/win-toast/` | 把 Herdr 通知转发到 Windows 通知中心（仅 Windows） |
+| `mods/win-toast/` | 把 Herdr 通知转发到 Windows 通知中心（仅 Windows）；通知文案换成「工作区 · 标签」+「状态 · 终端标题」，转发哪些 agent 状态由 `shared("win-toast.kinds")` 控制（默认 blocked + done） |
 | `themes/vercel-soft.json` | 当前主题 |
 | `fragments/` | `settings.json` / `keys.json` 的合并片段 |
 | `manifest.json` | 机器可读的组件清单（源、目标、合并方式、验证命令） |
 | `docs/current-setup.md` | 本机当前实际取值（发布快照；运行时状态不入库） |
+| `docs/install-guide.md` | 完整安装与日常使用指南：SSH、组网、键位与复制粘贴、pane、验证清单、排错 |
+| `docs/theme-style.md` | 主题与背景透图：取值、层级关系、调参与已知限制 |
 | `docs/updating.md` | 更新流程：现场 → 仓库、衍生 mod 迁移、Herdr 升级清单 |
 | `scripts/sync.mjs` | 把现场 `~/.config/herdr-app` 的受管文件回同步到仓库，自动脱敏 |
 | `scripts/sync-agents.mjs` | 在 `AGENTS.md` 与 `CLAUDE.md` 之间双向同步正文 |
@@ -83,16 +85,15 @@ Windows 下把 `~` 换成 `$env:USERPROFILE`。仓库根目录也提供 `verify.
 
 ## 5. 关键约束（改之前先读）
 
-- **弹窗不跟随透图**：`mods/appearance/main.js` 的 `TRANSPARENT_KEYS = ["chrome"]`；`surface`/`popover`/`raised` 必须保持 6 位不透明，否则 Settings、外观面板、菜单会看不清。若产品需求是让弹窗可调透明，先改代码，再同步 `docs/theme-style.md` 和 README。
+- **弹窗不跟随透图**：`appearance` 只让 `chrome`（侧栏、顶底栏）跟随透明度，`surface`/`popover`/`raised` 必须保持 6 位不透明，否则 Settings、外观面板、菜单会看不清。实现细节见 `mods/appearance/RECIPE.md` 与 `docs/theme-style.md`；要让弹窗可调透明，先改代码，再同步这两处和 README。
 - **`panel` 必须是直接 block**：不要放进 `stack`。个人 mod 作为 `stack` 的 active 子项时，Herdr 启动阶段会自动隐藏 panel。
 - **`main-equalize` 的 pane header 必须指向 `pane-equalize`**；换回自带 `pane` 会失去自动均分和焦点跟随。
-- **code-editor 依赖 `ce-tab-menu`**；缺它时页签右键无反应，其余功能不受影响。远端 space 可浏览、编辑和保存：列目录/git 标记/写盘经 `hc exec --on` 在远程执行，读写走 Herdr 远程通道；远程保存分块写入（≤128 KB，较大文件较慢），远程目录不自动 watch。home 目录直读，其它盘走 `hc exec`（8 秒超时）；`Ctrl+点击`链接由布局根 `link_handlers` 注册。
+- **code-editor 依赖 `ce-tab-menu`**；缺它时页签右键无反应，其余功能不受影响。远端 space 的读写方式、128 KB 上限、目录 watch 限制、链接跳转见 `mods/code-editor/README.md`。
 - **mod 写法**：不要在 `render` 里 `notify()`（切换 space 会冻结视图）；`cx` 不能跨回调保存；动画用 `.frames()` / `.loop()`，不要用定时器做动画；`checking()` 期间不要启动定时器或写文件。
 - **不要提交或手改运行时文件**：`shared.json`、`view.json`、`window.json`、`windows.json`、`seen.json`、`installed.json`、`update-notes*`、`layouts/.state/`、`frame/`、`*.sock`、`*.error`、`gpui-kit.d.ts`、`jsconfig.json`。
 - **背景图不入库**：布局用 `backgrounds/wallpaper.jpg` 占位；换图后要切走再切回布局才重新加载。
-- **`copy_on_select` 必须为 `false`**：开启后选中即写系统剪贴板，拖选或调整选区会反复覆盖剪贴板，影响其他程序粘贴、剪贴板管理器和跨机剪贴板，容易带出连带问题；关闭后仍可用 `Ctrl+C` 复制（`terminal.ctrl-c` 已绑定 `terminal.copy`）。本机固定关闭，安装后要确认这一项。
-- **平台差异**：`appearance` 的选图走 PowerShell（Windows）；macOS/Linux 需把 `pick()` 里的 `exec("powershell.exe", …)` 换成 `exec("cp", [src, dest])`。`win-toast` 只在 Windows 有意义。
-- **本机当前取值**：焦点跟随关闭（`focusFollows=false`），有效延迟 `focusFollowsDelayMs=30`，期望蒙层 `veil=0.48`、边框 `#a8dcff`；侧栏与编辑器 panel 的点击尺寸会覆盖布局声明。详见 `docs/current-setup.md`。
+- **`copy_on_select` 必须为 `false`**：本机固定关闭，安装后要确认（理由与现象见 `docs/install-guide.md` 6.5.6）；它只管 Herdr 自己的选区，Claude Code 等 TUI 的选中复制另见 `docs/current-setup.md`。
+- **平台差异**：`appearance` 的选图走 PowerShell（macOS/Linux 要改用 `cp`），`win-toast` 只在 Windows 有意义；细节见各 mod 的 `RECIPE.md`。
 
 ## 6. 修改、更新与发布
 

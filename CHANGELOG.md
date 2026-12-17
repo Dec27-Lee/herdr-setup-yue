@@ -3,6 +3,14 @@
 > 本文件只在准备提交、发布到 GitHub 前更新，不随日常开发逐条追加。
 > 格式：`## vX.Y.Z — YYYY-MM-DD`，条目用中文，版本按从新到旧排列。
 
+## v0.1.10 — 2026-12-17
+
+- `win-toast`：agent 状态通知文案中文化。标题「工作区 · 标签」（space 名 + tab 名），正文「状态 · 终端标题」（「需要你处理」/「已完成」+ agent 报告的终端标题）；状态从 Herdr 通知标题判断（`needs you` → 需要你处理，`finished` → 已完成），不依赖实时 `agent.status`；详情依次从 `agents()`、`panes()`/`spaces()`、原文 body 的 `space / tab` 解析。应用错误等其他通知保持 Herdr 原文。
+- `win-toast`：转发到 Windows 的 agent 状态由 `shared("win-toast.kinds")` 控制，默认 `["blocked", "done"]`，可改成 `["blocked"]` 只收需要你处理的。
+- `win-toast`：应用内卡片的登录提示与复制按钮改中文。
+- 文档：补充 `copy_on_select` 只管 Herdr 自己的选区，Claude Code 全屏 TUI 的选中复制需在 `~/.claude.json` 写 `"copyOnSelect": false`（或 `/config` 里关）；README、`docs/install-guide.md`、`docs/current-setup.md` 同步。
+- 文档：AGENTS/CLAUDE 文件地图补充 `docs/install-guide.md`、`docs/theme-style.md`；关键约束精简并指向各 mod 的 `RECIPE.md` 与文档细节。
+
 ## v0.1.9 — 2026-12-17
 
 - `code-editor`：支持远端 space 浏览文件。列目录与 git 标记经 `hc exec --on <machine>` 在远程执行（PowerShell 优先、POSIX `sh` 回退，按机器缓存探测结果），读文件走 Herdr 的 `readTextFile(path, { on })` 远程通道；文件树、打开文件、快速打开、页签「在文件树中定位」、切换 space 恢复页签都可用。
