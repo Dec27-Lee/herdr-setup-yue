@@ -94,6 +94,9 @@ function fileBar(ctx, t, mode, k) {
   return h_flex().id(`ce-md-bar${k}`).h(30).flex_none().px(8).items_center().gap(8)
     .border_b(1).border_color(t.border)
     .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(ctx.rel ?? ""))
+    // 远端空间的文件经 hc 读写（保存分块写入），在标题栏标出来。
+    .when(Boolean(ctx.remote), el => el.child(div().flex_none().h(18).px(6).flex().items_center().rounded(4)
+      .bg(t.raised).text_size(10.5).text_color(t.dim).child("远端")))
     .when(Boolean(ctx.dirty), el => el.child(saveButton(ctx, t, k)))
     .when(markdown, el => el.child(h_flex().id(`ce-mode-switch${k}`).flex_none().gap(2).items_center()
       .child(modeButton("ce-mode-source", "源码", mode === "source", "source", ctx, t, k))

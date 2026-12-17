@@ -1,6 +1,6 @@
 {
   "name": "herdr-setup-yue",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "herdr": {
     "app": "0.1.21",
     "core": "0.1.23"

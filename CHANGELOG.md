@@ -3,6 +3,13 @@
 > 本文件只在准备提交、发布到 GitHub 前更新，不随日常开发逐条追加。
 > 格式：`## vX.Y.Z — YYYY-MM-DD`，条目用中文，版本按从新到旧排列。
 
+## v0.1.9 — 2026-12-17
+
+- `code-editor`：支持远端 space 浏览文件。列目录与 git 标记经 `hc exec --on <machine>` 在远程执行（PowerShell 优先、POSIX `sh` 回退，按机器缓存探测结果），读文件走 Herdr 的 `readTextFile(path, { on })` 远程通道；文件树、打开文件、快速打开、页签「在文件树中定位」、切换 space 恢复页签都可用。
+- `code-editor`：支持远端保存。Herdr 的 `writeTextFile` 只支持本机，保存改为分块写入远程临时文件再原子替换：UTF-8 文本 base64 分块（每块 12 KB，避开 Windows 命令行长度上限）经 `hc exec` 执行 PowerShell（POSIX 用 `printf | base64 -d` 追加），完成后 `Move-Item` / `mv -f` 替换；冲突检测照旧（写前比对远程当前内容），失败清理临时文件。远程保存上限 128 KB；远程目录不自动 watch，用工具栏「刷新」手动更新。
+- `code-editor`：远端文件编辑器不再只读，标题栏显示「远端」标记；`Ctrl+S`/保存按钮走远程保存。
+- 文档：README、RECIPE、安装指南、AGENTS/CLAUDE 更新远端空间说明。
+
 ## v0.1.8 — 2026-12-17
 
 - `tabs-plus`：切换侧栏的按钮从 `+` 左侧移到 `+` 右侧，文案「文件树」改为「文件」。

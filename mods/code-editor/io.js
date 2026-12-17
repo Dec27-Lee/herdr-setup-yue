@@ -16,11 +16,29 @@ const EXEC_TIMEOUT = 8000;
 
 // herdr 的 exec() 通道在本机会偶发永久挂起（与 hc 无关）：改用 hc exec，
 // 它由 herdr-core 直接运行程序，且 --timeout 由 core 强制结束进程。
+// on = 远程机器名时命令在该机器上执行（远端空间浏览用）。
 async function run(command, args, options = {}) {
   const argv = ["exec", "--timeout", String(Math.max(1, Math.ceil((options.timeout ?? EXEC_TIMEOUT) / 1000)))];
+  if (options.on) argv.push("--on", options.on);
   if (options.cwd) argv.push("--cwd", options.cwd);
   argv.push(command, ...args);
   return hc(argv);
+}
+
+// 远程机器上的文件命令：优先 PowerShell（Windows 远程），不可用再回退 POSIX sh。
+// 每台机器只探测一次，结果缓存在模块里（远程探测一次进程启动约要几百毫秒）。
+const remoteShells = new Map();
+async function remoteShell(on) {
+  if (remoteShells.has(on)) return remoteShells.get(on);
+  let kind = "windows";
+  try {
+    const r = await run("powershell", ["-NoProfile", "-Command", "exit 0"], { on, timeout: EXEC_TIMEOUT });
+    if (r.code !== 0) kind = "posix";
+  } catch {
+    kind = "windows";
+  }
+  remoteShells.set(on, kind);
+  return kind;
 }
 
 // 授权 root 内的本机路径走 fs/promises：不经 herdr 的 exec 通道，
@@ -107,9 +125,9 @@ function sortEntries(entries) {
 
 // Windows: UTF-8 output, hidden entries, reparse points checked by target.
 // Copied from mods/files/main.js:61-84, including the 501-row limit.
-async function windowsEntries(abs) {
+async function windowsEntries(abs, on = null) {
   const script = "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); & { param($p) @(Get-ChildItem -LiteralPath $p -Force -ErrorAction Stop | Where-Object Name -ne '.git' | Select-Object -First 501 | ForEach-Object { @{ name=$_.Name; dir=($_.PSIsContainer -and (-not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -or -not $_.LinkType -or ($_.Target -and [IO.Directory]::Exists(([IO.Path]::Combine([IO.Path]::GetDirectoryName($_.FullName), $_.Target[0])))))) } }) | ConvertTo-Json -Compress } '" + psQuote(toNative(abs)) + "'";
-  const r = await run("powershell", ["-NoProfile", "-Command", script], { timeout: EXEC_TIMEOUT });
+  const r = await run("powershell", ["-NoProfile", "-Command", script], { timeout: EXEC_TIMEOUT, on });
   if (r.code !== 0) throw new Error((r.stderr || "").trim() || "Cannot list this folder");
   const parsed = JSON.parse(r.stdout || "[]");
   const list = Array.isArray(parsed) ? parsed : [parsed];
@@ -117,22 +135,23 @@ async function windowsEntries(abs) {
 }
 
 // POSIX: sh globs include dotfiles, .git is skipped, at most 501 names.
-async function posixEntries(abs) {
+async function posixEntries(abs, on = null) {
   const script = 'n=0; for p in "$1"/* "$1"/.[!.]* "$1"/..?*; do [ -e "$p" ] || [ -L "$p" ] || continue; name=${p##*/}; [ "$name" = .git ] && continue; if [ -d "$p" ]; then kind=d; else kind=f; fi; printf "%s\\0%s\\0" "$kind" "$name"; n=$((n+1)); [ "$n" -gt 500 ] && break; done; test -d "$1"';
-  const r = await run("sh", ["-c", script, "files", abs], { timeout: EXEC_TIMEOUT });
+  const r = await run("sh", ["-c", script, "files", abs], { timeout: EXEC_TIMEOUT, on });
   if (r.code !== 0) throw new Error((r.stderr || "").trim() || "Cannot list this folder");
   const fields = r.stdout.split("\0"), out = [];
   for (let i = 0; i + 1 < fields.length; i += 2) out.push({ name: fields[i + 1], dir: fields[i] === "d" });
   return out;
 }
 
-/** List one folder. Folders first, .git ignored, at most 500 entries. */
-export async function listDir(root, rel) {
+/** List one folder. Folders first, .git ignored, at most 500 entries.
+ *  `on` 是远程机器名；远程时经 `hc exec --on` 在该机器上列举。 */
+export async function listDir(root, rel, on = null) {
   const abs = absPath(root, rel);
   if (!abs) return { entries: [], truncated: false, error: "No folder" };
   try {
     let raw = null;
-    if (granted(abs)) {
+    if (!on && granted(abs)) {
       // fs 快路径：只要它抛错（权限以外的运行时差异，例如 readdir/stat 不可用）
       // 就整体回退到子进程列举，不让列表卡在个别 API 上。
       try {
@@ -141,7 +160,10 @@ export async function listDir(root, rel) {
         raw = null;
       }
     }
-    if (raw === null) raw = nativeWindows() ? await windowsEntries(abs) : await posixEntries(abs);
+    if (raw === null) {
+      if (on) raw = (await remoteShell(on)) === "windows" ? await windowsEntries(abs, on) : await posixEntries(abs, on);
+      else raw = nativeWindows() ? await windowsEntries(abs) : await posixEntries(abs);
+    }
     return {
       entries: sortEntries(raw).slice(0, PER_FOLDER),
       truncated: raw.length > PER_FOLDER,
@@ -153,7 +175,9 @@ export async function listDir(root, rel) {
 }
 
 // Byte size before reading: readTextFile only promises up to 1 MiB.
-async function fileSize(abs) {
+async function fileSize(abs, on = null) {
+  // 远程不做大小探测（多一次远程往返）；readTextFile 自己会给超限结果。
+  if (on) return { missing: false, bytes: null, error: null };
   try {
     if (granted(abs)) {
       const st = await fs.stat(abs);
@@ -190,18 +214,19 @@ async function fileSize(abs) {
   }
 }
 
-/** Read a text file: null text plus a message for missing, binary or >1 MiB files. */
-export async function readText(root, rel) {
+/** Read a text file: null text plus a message for missing, binary or >1 MiB files.
+ *  `on` 是远程机器名；远程时用 readTextFile 的远程通道读取。 */
+export async function readText(root, rel, on = null) {
   const abs = absPath(root, rel);
   if (!abs) return { text: null, error: MISSING };
   try {
-    const size = await fileSize(abs);
+    const size = await fileSize(abs, on);
     if (size.missing) return { text: null, error: MISSING };
     if (size.error) return { text: null, error: size.error };
     if (size.bytes !== null && size.bytes > MAX_FILE_BYTES) return { text: null, error: TOO_LARGE };
 
     let text;
-    if (granted(abs)) {
+    if (!on && granted(abs)) {
       try {
         text = await fs.readFile(abs, "utf8");
       } catch (error) {
@@ -213,7 +238,7 @@ export async function readText(root, rel) {
     }
     if (text === undefined) {
       try {
-        text = await readTextFile(abs);
+        text = on ? await readTextFile(abs, { on }) : await readTextFile(abs);
       } catch (error) {
         return { text: null, error: errorMessage(error) };
       }
@@ -226,16 +251,90 @@ export async function readText(root, rel) {
   }
 }
 
+// 远程写文件：Herdr 的 writeTextFile 只支持本机，这里用 hc exec 在远程执行
+// PowerShell / sh，把文本 base64 分块写入临时文件，成功后原子替换原文件。
+// Windows 命令行上限约 32767 字符，每块 12 KB 原文（base64 约 16 KB）留足余量。
+const REMOTE_CHUNK = 12288;
+const MAX_REMOTE_SAVE = 131072;
+
+// QuickJS 里不依赖 TextEncoder/btoa：手写 UTF-8 字节与 base64。
+function utf8Bytes(text) {
+  const bytes = [];
+  const s = String(text ?? "");
+  for (let i = 0; i < s.length; i++) {
+    const code = s.codePointAt(i);
+    if (code > 0xffff) i += 1;
+    if (code < 0x80) bytes.push(code);
+    else if (code < 0x800) bytes.push(0xc0 | (code >> 6), 0x80 | (code & 63));
+    else if (code < 0x10000) bytes.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 63), 0x80 | (code & 63));
+    else bytes.push(0xf0 | (code >> 18), 0x80 | ((code >> 12) & 63), 0x80 | ((code >> 6) & 63), 0x80 | (code & 63));
+  }
+  return bytes;
+}
+
+const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+function base64(bytes) {
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 3) {
+    const b0 = bytes[i], b1 = bytes[i + 1], b2 = bytes[i + 2];
+    out += B64[b0 >> 2];
+    out += B64[((b0 & 3) << 4) | (b1 === undefined ? 0 : b1 >> 4)];
+    out += b1 === undefined ? "=" : B64[((b1 & 15) << 2) | (b2 === undefined ? 0 : b2 >> 6)];
+    out += b2 === undefined ? "=" : B64[b2 & 63];
+  }
+  return out;
+}
+
+const shQuote = (p) => `'${String(p).replace(/'/g, "'\\''")}'`;
+
+async function remoteWrite(abs, text, on) {
+  const bytes = utf8Bytes(text);
+  if (bytes.length > MAX_REMOTE_SAVE) {
+    return { ok: false, reason: "too_large", message: "远端文件超过 128 KB，暂不支持保存" };
+  }
+  const kind = await remoteShell(on);
+  const tmp = `${abs}.herdr-tmp`;
+  const chunks = Math.max(1, Math.ceil(bytes.length / REMOTE_CHUNK));
+  try {
+    for (let i = 0; i < chunks; i++) {
+      const b64 = base64(bytes.slice(i * REMOTE_CHUNK, (i + 1) * REMOTE_CHUNK));
+      let r;
+      if (kind === "windows") {
+        const script = i === 0
+          ? `[IO.File]::WriteAllBytes('${psQuote(tmp)}', [Convert]::FromBase64String('${b64}'))`
+          : `$b=[Convert]::FromBase64String('${b64}'); $fs=[IO.File]::Open('${psQuote(tmp)}','Append'); $fs.Write($b,0,$b.Length); $fs.Close()`;
+        r = await run("powershell", ["-NoProfile", "-Command", script], { timeout: EXEC_TIMEOUT, on });
+      } else {
+        r = await run("sh", ["-c", `printf %s '${b64}' | base64 -d ${i === 0 ? ">" : ">>"} ${shQuote(tmp)}`], { timeout: EXEC_TIMEOUT, on });
+      }
+      if (r.code !== 0) throw new Error((r.stderr || "").trim() || "Cannot write the file");
+    }
+    // 临时文件写完整后再替换，写一半失败时原文件不动。
+    const mv = kind === "windows"
+      ? await run("powershell", ["-NoProfile", "-Command", `Move-Item -LiteralPath '${psQuote(tmp)}' -Destination '${psQuote(abs)}' -Force`], { timeout: EXEC_TIMEOUT, on })
+      : await run("sh", ["-c", `mv -f ${shQuote(tmp)} ${shQuote(abs)}`], { timeout: EXEC_TIMEOUT, on });
+    if (mv.code !== 0) throw new Error((mv.stderr || "").trim() || "Cannot replace the file");
+    return { ok: true };
+  } catch (error) {
+    try {
+      if (kind === "windows") await run("powershell", ["-NoProfile", "-Command", `Remove-Item -LiteralPath '${psQuote(tmp)}' -Force -ErrorAction SilentlyContinue`], { timeout: EXEC_TIMEOUT, on });
+      else await run("sh", ["-c", `rm -f ${shQuote(tmp)}`], { timeout: EXEC_TIMEOUT, on });
+    } catch {}
+    return { ok: false, reason: "error", message: errorMessage(error) };
+  }
+}
+
 /** Save only when the disk still matches `expected`; never write on a mismatch.
- *  A rejected writeTextFile means the snapshot went stale, so it is a conflict. */
-export async function saveText(root, rel, text, expected) {
+ *  A rejected writeTextFile means the snapshot went stale, so it is a conflict.
+ *  本机走 writeTextFile（原子）；远程走 hc exec 分块写临时文件再替换。 */
+export async function saveText(root, rel, text, expected, on = null) {
   if (typeof text !== "string") return { ok: false, reason: "error", message: "Nothing to save" };
   const abs = absPath(root, rel);
   if (!abs) return { ok: false, reason: "error", message: "No file" };
   const want = expected === undefined ? null : expected;
 
   try {
-    const current = await readText(root, rel);
+    const current = await readText(root, rel, on);
     if (current.error === MISSING) {
       // A missing file only matches a new-file snapshot (expected null).
       if (want !== null) return { ok: false, reason: "conflict", message: "The file changed on disk" };
@@ -245,6 +344,7 @@ export async function saveText(root, rel, text, expected) {
       return { ok: false, reason: "conflict", message: "The file changed on disk" };
     }
 
+    if (on) return await remoteWrite(abs, text, on);
     try {
       await writeTextFile(abs, text, want);
       return { ok: true };
@@ -258,12 +358,12 @@ export async function saveText(root, rel, text, expected) {
 
 /** Git status marks keyed by absolute POSIX path. Not a repository: null root
  *  and no marks, not an error. */
-export async function gitMarks(root) {
+export async function gitMarks(root, on = null) {
   const result = { repoRoot: null, marks: {} };
   try {
     const cwd = absPath(root, "");
     if (!cwd) return result;
-    const top = await run("git", ["rev-parse", "--show-toplevel"], { cwd: toNative(cwd), timeout: EXEC_TIMEOUT });
+    const top = await run("git", ["rev-parse", "--show-toplevel"], { cwd: toNative(cwd), timeout: EXEC_TIMEOUT, on });
     if (top.code !== 0) return result;
     const repoRoot = toPosix(top.stdout).trim().replace(/\/+$/, "");
     if (!repoRoot) return result;
@@ -271,7 +371,7 @@ export async function gitMarks(root) {
 
     // --no-optional-locks and core.fsmonitor=false keep the user's own git
     // commands from fighting this scan (mods/files/main.js:27).
-    const status = await run("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"], { cwd: toNative(repoRoot), timeout: EXEC_TIMEOUT });
+    const status = await run("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"], { cwd: toNative(repoRoot), timeout: EXEC_TIMEOUT, on });
     if (status.code !== 0) return result;
 
     for (const entry of status.stdout.split("\0").filter(Boolean).slice(0, TOTAL)) {
@@ -288,18 +388,18 @@ export async function gitMarks(root) {
 }
 
 // Non-git fallback: every file under root, skipping the usual generated trees.
-async function windowsFiles(abs) {
+async function windowsFiles(abs, on = null) {
   const script = "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); & { param($p) @(Get-ChildItem -LiteralPath $p -Recurse -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch '[\\\\/](\\.git|node_modules|\\.venv|dist|out)([\\\\/]|$)' } | Select-Object -First 5000 | ForEach-Object { $_.FullName.Substring($p.TrimEnd('\\').Length + 1) }) | ConvertTo-Json -Compress } '" + psQuote(toNative(abs)) + "'";
-  const r = await run("powershell", ["-NoProfile", "-Command", script], { timeout: EXEC_TIMEOUT });
+  const r = await run("powershell", ["-NoProfile", "-Command", script], { timeout: EXEC_TIMEOUT, on });
   if (r.code !== 0) return [];
   const parsed = JSON.parse(r.stdout || "[]");
   const list = Array.isArray(parsed) ? parsed : [parsed];
   return list.map(item => toPosix(String(item))).filter(Boolean);
 }
 
-async function posixFiles(abs) {
+async function posixFiles(abs, on = null) {
   const script = 'find . \\( -name .git -o -name node_modules -o -name .venv -o -name dist -o -name out \\) -prune -o -type f -print | head -n 5000';
-  const r = await run("sh", ["-c", script, "files", abs], { cwd: abs, timeout: EXEC_TIMEOUT });
+  const r = await run("sh", ["-c", script, "files", abs], { cwd: abs, timeout: EXEC_TIMEOUT, on });
   if (r.code !== 0) return [];
   return String(r.stdout || "")
     .split("\n")
@@ -310,18 +410,21 @@ async function posixFiles(abs) {
 
 /** Relative POSIX paths of the files quick-open can offer, at most 5000.
  *  Git repositories use `git ls-files`; anything else enumerates the folder. */
-export async function repoFiles(root) {
+export async function repoFiles(root, on = null) {
   try {
     const cwd = absPath(root, "");
     if (!cwd) return [];
     let files = null;
     try {
-      const r = await run("git", ["ls-files", "-z"], { cwd: toNative(cwd), timeout: EXEC_TIMEOUT });
+      const r = await run("git", ["ls-files", "-z"], { cwd: toNative(cwd), timeout: EXEC_TIMEOUT, on });
       if (r.code === 0) files = String(r.stdout || "").split("\0").filter(Boolean).map(toPosix);
     } catch {
       files = null;
     }
-    if (files === null) files = nativeWindows() ? await windowsFiles(cwd) : await posixFiles(cwd);
+    if (files === null) {
+      if (on) files = (await remoteShell(on)) === "windows" ? await windowsFiles(cwd, on) : await posixFiles(cwd, on);
+      else files = nativeWindows() ? await windowsFiles(cwd) : await posixFiles(cwd);
+    }
     return files.slice(0, TOTAL);
   } catch {
     return [];

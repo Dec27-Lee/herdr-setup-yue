@@ -63,7 +63,7 @@ gpui-kit.d.ts、jsconfig.json 由 Herdr 启动时自动生成，未打包。
 
 ## 已知限制
 
-- 仅本机编辑；远端 space 只读。
+- 远端 space 支持浏览、编辑和保存：列目录与 git 标记走 `hc exec --on` 在远程计算，读文件走 Herdr 的远程通道；保存时把文本 base64 分块写入远程临时文件、成功后原子替换原文件（Herdr 没有远程写 API，`writeTextFile` 仅本机）。远程保存上限 128 KB，文件越大越慢——每 12 KB 一次远程往返，约几十毫秒到数秒。远程目录不自动 watch，刷新靠工具栏的「刷新」按钮。远端文件要求机器上有 `hc`。
 - 语法高亮由 Herdr 内置的 syntect 语法与语义键决定；JSON 的键与字符串值共用 `string` 色，无法像 VS Code 那样单独给属性名着色（EditorState 只暴露固定语义键，不支持按范围自定义颜色）。Herdr 未内置语法的扩展名（ts/vue/svelte 等）在 `pure.js` 的 `LANG` 里映射到相近语法；Swift/Kotlin/Dart 回退到 js 着色，只能覆盖字符串/数字/注释等。
 - home 目录走 fs/promises 直读；其它盘走 hc exec（8 秒超时 + 展开看门狗）。
 - 文件 >1 MiB 不打开；草稿 >400KB 截断。

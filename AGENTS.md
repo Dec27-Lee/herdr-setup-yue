@@ -86,7 +86,7 @@ Windows 下把 `~` 换成 `$env:USERPROFILE`。仓库根目录也提供 `verify.
 - **弹窗不跟随透图**：`mods/appearance/main.js` 的 `TRANSPARENT_KEYS = ["chrome"]`；`surface`/`popover`/`raised` 必须保持 6 位不透明，否则 Settings、外观面板、菜单会看不清。若产品需求是让弹窗可调透明，先改代码，再同步 `docs/theme-style.md` 和 README。
 - **`panel` 必须是直接 block**：不要放进 `stack`。个人 mod 作为 `stack` 的 active 子项时，Herdr 启动阶段会自动隐藏 panel。
 - **`main-equalize` 的 pane header 必须指向 `pane-equalize`**；换回自带 `pane` 会失去自动均分和焦点跟随。
-- **code-editor 依赖 `ce-tab-menu`**；缺它时页签右键无反应，其余功能不受影响。远端 space 只读；home 目录直读，其它盘走 `hc exec`（8 秒超时）；`Ctrl+点击`链接由布局根 `link_handlers` 注册。
+- **code-editor 依赖 `ce-tab-menu`**；缺它时页签右键无反应，其余功能不受影响。远端 space 可浏览、编辑和保存：列目录/git 标记/写盘经 `hc exec --on` 在远程执行，读写走 Herdr 远程通道；远程保存分块写入（≤128 KB，较大文件较慢），远程目录不自动 watch。home 目录直读，其它盘走 `hc exec`（8 秒超时）；`Ctrl+点击`链接由布局根 `link_handlers` 注册。
 - **mod 写法**：不要在 `render` 里 `notify()`（切换 space 会冻结视图）；`cx` 不能跨回调保存；动画用 `.frames()` / `.loop()`，不要用定时器做动画；`checking()` 期间不要启动定时器或写文件。
 - **不要提交或手改运行时文件**：`shared.json`、`view.json`、`window.json`、`windows.json`、`seen.json`、`installed.json`、`update-notes*`、`layouts/.state/`、`frame/`、`*.sock`、`*.error`、`gpui-kit.d.ts`、`jsconfig.json`。
 - **背景图不入库**：布局用 `backgrounds/wallpaper.jpg` 占位；换图后要切走再切回布局才重新加载。

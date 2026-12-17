@@ -280,7 +280,7 @@ export default class CodeEditor extends View {
     for (const g of this.groups) {
       if (g.tabs.length && g.active >= 0) this.restoreActiveInGroup(g, cx);
     }
-    if (this.root && this.on == null && this.entries.size === 0 && !this.loading) this.loadRoot(cx);
+    if (this.root && this.entries.size === 0 && !this.loading) this.loadRoot(cx);
     cx.timer.every(400, (cx) => {
       this.refreshIfDue(cx);
       this.syncPanel();
@@ -569,7 +569,6 @@ export default class CodeEditor extends View {
 
   // 切走时把整棵工作区状态存进内存缓存，切回时立即还原（树、展开项、页签、草稿、已读文本）。
   saveWorkspace() {
-    if (this.on) return;
     const key = this.workspaceKey();
     if (!key || (!this.rootLoaded && this.entries.size === 0)) return;
     this.workspaceCache.set(key, this.snapshot());
@@ -580,7 +579,6 @@ export default class CodeEditor extends View {
   }
 
   restoreWorkspace(cx) {
-    if (this.on) return false;
     const key = this.workspaceKey();
     const snap = key ? this.workspaceCache.get(key) : null;
     if (!snap) return false;
@@ -645,7 +643,7 @@ export default class CodeEditor extends View {
     // 缓存命中时立即还原上一切走时的树/页签，随后 loadRoot 静默刷新。
     this.restoreWorkspace(cx);
     this.persistState();
-    if (!this.on && this.root) this.loadRoot(cx);
+    if (this.root) this.loadRoot(cx);
     // 树滚动位置属于实例而非工作区：不重置的话，从大目录切到小目录会停在
     // 旧偏移处，看到一片空白（内容比偏移短）。换工作区时回到顶部。
     cx.timer.after(60, (tcx) => {
@@ -656,7 +654,7 @@ export default class CodeEditor extends View {
   }
 
   loadRoot(cx) {
-    if (!this.root || this.on) return;
+    if (!this.root) return;
     const root = this.root;
     // 代际计数：切 space 时 refreshIfDue 可能连续触发两次（先 space.folder、后聚焦 pane 的 cwd），
     // 只有最新一代真正发起目录列举，旧的作废，避免堆叠请求把加载拖到十几秒。
@@ -671,7 +669,7 @@ export default class CodeEditor extends View {
       tcx.spawn(async (scx) => {
         let listed;
         try {
-          listed = await io.listDir(root, "");
+          listed = await io.listDir(root, "", this.on);
         } catch (error) {
           listed = { entries: [], truncated: false, error: String(error?.message ?? error) };
         }
@@ -684,7 +682,7 @@ export default class CodeEditor extends View {
         this.loadTries = 0;
         this.rootLoaded = true;
         scx.notify();
-        const git = await io.gitMarks(root);
+        const git = await io.gitMarks(root, this.on);
         if (this.loadGen !== gen || this.root !== root) return;
         this.marks = git.marks || {};
         scx.notify();
@@ -694,7 +692,7 @@ export default class CodeEditor extends View {
   }
 
   toggleFolder(rel, cx) {
-    if (!this.root || this.on) return;
+    if (!this.root) return;
     if (this.folders.has(rel)) {
       for (const folder of [...this.folders]) {
         if (folder === rel || folder.startsWith(`${rel}/`)) {
@@ -718,7 +716,7 @@ export default class CodeEditor extends View {
     // timer 回调用自己的 tcx，spawn 的 cx 来自参数——外部 cx 延迟使用会失效。
     cx.timer.after(0, (tcx) => {
       tcx.spawn(async (scx) => {
-        const listed = await io.listDir(root, rel);
+        const listed = await io.listDir(root, rel, this.on);
         if (this.expand?.rel === rel) this.expand = null;
         if (this.root !== root || !this.folders.has(rel)) return;
         this.entries.set(rel, listed.entries);
@@ -859,7 +857,7 @@ export default class CodeEditor extends View {
   // 恢复分组 g 当前页签的编辑器：有已读缓存直接同步建，否则异步读盘。
   restoreActiveInGroup(g, cx) {
     const rel = g.tabs[g.active]?.path ?? null;
-    if (!rel || this.on) return;
+    if (!rel) return;
     const disk = this.diskTexts.get(rel);
     if (disk !== undefined) {
       this.createGroupEditor(g, rel, disk);
@@ -869,7 +867,7 @@ export default class CodeEditor extends View {
     }
     const root = this.rootFor(rel);
     cx.spawn(async (scx) => {
-      const read = await io.readText(root, rel);
+      const read = await io.readText(root, rel, this.on);
       if (g.tabs[g.active]?.path !== rel) return;
       if (read.error) {
         g.status = { kind: "error", message: read.error };
@@ -902,7 +900,7 @@ export default class CodeEditor extends View {
     }
     const root = this.rootFor(rel);
     cx.spawn(async (scx) => {
-      const read = await io.readText(root, rel);
+      const read = await io.readText(root, rel, this.on);
       if (g.tabs[g.active]?.path !== rel) return;
       if (read.error) {
         g.status = { kind: "error", message: read.error };
@@ -937,11 +935,6 @@ export default class CodeEditor extends View {
   async openFile(rel, line, column, cx) {
     const path = toPosix(rel ?? "");
     if (!path) return;
-    if (this.on != null) {
-      this.status = { kind: "error", message: "远端空间暂不支持编辑" };
-      cx.notify();
-      return;
-    }
     if (this.find?.open) this.closeFind(cx, false);
     const existing = this.findTab(path);
     if (existing) {
@@ -954,7 +947,7 @@ export default class CodeEditor extends View {
       return;
     }
     const root = this.rootFor(path);
-    const read = await io.readText(root, path);
+    const read = await io.readText(root, path, this.on);
     if (read.error) {
       this.status = { kind: "error", message: read.error };
       notify({ title: "无法打开文件", body: `${path}: ${read.error}`, level: "error" });
@@ -1002,11 +995,6 @@ export default class CodeEditor extends View {
     const rel = this.activeRel();
     const editor = this.editor;
     if (!rel || !editor) return;
-    if (this.on != null) {
-      this.status = { kind: "error", message: "远端空间暂不支持编辑" };
-      cx.notify();
-      return;
-    }
     if (this.truncated.has(rel)) {
       this.status = { kind: "error", message: "文件过大，已截断，无法保存" };
       cx.notify();
@@ -1018,7 +1006,7 @@ export default class CodeEditor extends View {
     this.status = { kind: "saving" };
     cx.notify();
     const started = Date.now();
-    const saved = await io.saveText(this.rootFor(rel), rel, text, expected);
+    const saved = await io.saveText(this.rootFor(rel), rel, text, expected, this.on);
     if (saved.ok) {
       this.expected.set(rel, text);
       this.diskTexts.set(rel, text);
@@ -1042,10 +1030,10 @@ export default class CodeEditor extends View {
     const rel = this.activeRel();
     if (!rel) {
       // 无页签时，「重新加载」重载文件树（加载卡住后的手动重试入口）。
-      if (this.root && this.on == null && !this.loading) this.loadRoot(cx);
+      if (this.root && !this.loading) this.loadRoot(cx);
       return;
     }
-    const read = await io.readText(this.rootFor(rel), rel);
+    const read = await io.readText(this.rootFor(rel), rel, this.on);
     if (rel !== this.activeRel()) return;
     if (read.error) {
       this.status = { kind: "error", message: read.error };
@@ -1079,7 +1067,7 @@ export default class CodeEditor extends View {
     const text = editor.value();
     this.status = { kind: "saving" };
     cx.notify();
-    const saved = await io.saveText(this.rootFor(rel), rel, text, fresh.text);
+    const saved = await io.saveText(this.rootFor(rel), rel, text, fresh.text, this.on);
     if (saved.ok) {
       this.expected.set(rel, text);
       this.diskTexts.set(rel, text);
@@ -1267,7 +1255,7 @@ export default class CodeEditor extends View {
           dirty: this.tabIsDirtyInGroup(g, index),
           markdown: isMarkdown(tab.path),
           mode: tab.mode === "preview" ? "preview" : "source",
-          revealable: Boolean(this.root) && this.on == null && !isAbsolutePath(rel),
+          revealable: Boolean(this.root) && !isAbsolutePath(rel),
           canSplit: g.tabs.length > 1 || this.groups.length > 1,
         },
       });
@@ -1472,7 +1460,7 @@ export default class CodeEditor extends View {
 
   // 展开目标路径上的文件夹，让行可见；树行随后短暂高亮。
   async revealPath(rel, cx) {
-    if (!this.root || this.on != null) return;
+    if (!this.root) return;
     const root = this.root;
     const parts = toPosix(rel).split("/").filter(Boolean);
     for (let i = 1; i < parts.length; i++) {
@@ -1480,7 +1468,7 @@ export default class CodeEditor extends View {
       this.folders.add(dir);
       if (!this.entries.has(dir)) {
         let listed;
-        try { listed = await io.listDir(root, dir); }
+        try { listed = await io.listDir(root, dir, this.on); }
         catch (error) { listed = { entries: [], error: String(error?.message ?? error) }; }
         if (this.root !== root) return;
         this.entries.set(dir, listed.entries ?? []);
@@ -1549,7 +1537,7 @@ export default class CodeEditor extends View {
   }
 
   async checkExternal(rel, cx) {
-    const read = await io.readText(this.rootFor(rel), rel);
+    const read = await io.readText(this.rootFor(rel), rel, this.on);
     if (read.error) return;
     const expected = this.expected.get(rel);
     if (expected === undefined) {
@@ -1611,11 +1599,6 @@ export default class CodeEditor extends View {
     const rel = this.relFor(abs);
     if (!rel) return;
     cx.spawn(async (cx) => {
-      if (this.on != null) {
-        this.status = { kind: "error", message: "远端空间暂不支持编辑" };
-        cx.notify();
-        return;
-      }
       const hit = this.findTab(rel);
       if (hit) {
         this.setActiveGroup(hit.g.id, cx);
@@ -1694,11 +1677,6 @@ export default class CodeEditor extends View {
   }
 
   openQuick(cx) {
-    if (this.on != null) {
-      this.status = { kind: "error", message: "远端空间暂不支持编辑" };
-      cx.notify();
-      return;
-    }
     if (!this.root) {
       this.status = { kind: "error", message: "未定位到文件夹" };
       cx.notify();
@@ -1725,7 +1703,7 @@ export default class CodeEditor extends View {
       this.quickLoading = true;
       const root = this.root;
       cx.spawn(async (cx) => {
-        const files = await io.repoFiles(root);
+        const files = await io.repoFiles(root, this.on);
         if (this.root !== root) return;
         this.quickFiles = files;
         this.quickLoading = false;
@@ -2157,7 +2135,7 @@ export default class CodeEditor extends View {
   // 打开文件：系统文件选择器，可选工作区之外的文件（绝对路径 rel 由 io 层直接支持）。
   openFileDialog(cx) {
     if (this.on != null) {
-      this.status = { kind: "error", message: "远端空间暂不支持编辑" };
+      this.status = { kind: "error", message: "远端空间请从文件树打开文件" };
       cx.notify();
       return;
     }
@@ -2185,7 +2163,6 @@ export default class CodeEditor extends View {
 
   renderMain(g, cx, t) {
     const k = `-${g.id}`;
-    if (this.on != null) return this.empty(`ce-empty-remote${k}`, "远端空间暂不支持编辑", t.dim);
     if (!g.tabs.length) return this.empty(`ce-empty-main${k}`, "从左侧选择一个文件", t.dim);
     if (!g.editor) {
       const error = g.status?.kind === "error";
@@ -2227,6 +2204,7 @@ export default class CodeEditor extends View {
       markdown,
       mode,
       previewText,
+      remote: this.on != null,
       find: findCtx,
       // 每个分栏里的按钮都先把它所在的分组设为 active group，再走原有按 active group 操作的方法。
       onSetMode: (next, ecx) => { this.setActiveGroup(g.id, ecx); this.setModeInGroup(g, g.active, next, ecx); },
@@ -2369,8 +2347,7 @@ export default class CodeEditor extends View {
         // 记录焦点区域：在文件树里按 Ctrl+F 触发快速打开，在文件区按 Ctrl+F 是文件内查找。
         .on_hover((over) => { if (over) this.hoverArea = "tree"; })
         .on_mouse_down("left", (_event, _cx) => { this.focusArea = "tree"; })
-        .when(this.on != null, (el) => el.child(this.empty("ce-empty-tree-remote", "远端空间暂不支持编辑", t.dim)))
-        .when(this.on == null, (el) => el.child(renderTree({
+        .child(renderTree({
           root: this.root,
           epoch: this.treeEpoch ?? 0,
           entries: this.entries,
@@ -2385,7 +2362,7 @@ export default class CodeEditor extends View {
           // 回调拿到的是事件 cx（render 捕获的 cx 渲染后失效）。
           onToggleFolder: (path, ecx) => this.toggleFolder(path, ecx),
           onOpenFile: (path, ecx) => { ecx.spawn(async (scx) => { await this.openFile(path, null, null, scx); }); },
-        }))))
+        })))
       .child(div().id("ce-divider").w(4).flex_none().h_full().cursor_col_resize().bg(t.border)
         .hover((s) => s.bg(t.accent))
         .on_mouse_down("left", (event, cx) => {
