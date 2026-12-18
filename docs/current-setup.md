@@ -62,7 +62,7 @@
 | `ce-tab-menu` | 页签右键菜单（code-editor 必需） |
 | `pane-equalize` | 自动均分、终端标题优先、焦点跟随（当前关闭） |
 | `tabs-plus` | 标签栏 + 文件树按钮 |
-| `win-toast` | Herdr 通知转发到 Windows 通知中心；文案 = 工作区 · 标签 + 状态 · 终端标题，转发状态默认 blocked + done（`shared("win-toast.kinds")` 可改） |
+| `win-toast` | Herdr 通知转发到 Windows 通知中心；文案 = 工作区 · 标签 + 状态 · 终端标题，转发状态默认 blocked + done（`shared("win-toast.kinds")` 可改）；Herdr 窗口在前台时不发，只留应用内 toast |
 
 ## 不入库的本机内容
 

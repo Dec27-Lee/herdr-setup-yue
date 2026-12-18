@@ -101,6 +101,25 @@ export function fuzzyScore(query, path) {
   return score + 1 / (p.length + 1);
 }
 
+/** Which characters of `path` a query matched, as UTF-16 offsets, for
+ *  highlighting a quick-open result (VS Code bolds them). Case-insensitive,
+ *  leftmost greedy: the first occurrence of each query character after the
+ *  previous one. Empty query or no match returns []. */
+export function fuzzyPositions(query, path) {
+  const q = String(query ?? "").toLowerCase();
+  const p = String(path ?? "").toLowerCase();
+  if (!q) return [];
+  const out = [];
+  let at = 0;
+  for (const ch of q) {
+    const i = p.indexOf(ch, at);
+    if (i < 0) return [];
+    out.push(i);
+    at = i + 1;
+  }
+  return out;
+}
+
 /** A stored side-panel value as "closed" | "open" | "full". Older versions
  *  stored booleans (true: open); anything unknown counts as "open", which
  *  shows the editor instead of leaving a blank work area. */
@@ -164,6 +183,44 @@ export function rowAtOffset(top, rows, height = 28, padding = 6) {
   const y = Number(top) || 0;
   if (!n || y <= padding) return 0;
   return Math.max(0, Math.min(n - 1, Math.floor((y - padding) / height)));
+}
+
+/** Rows for the find bar's match list: each match with the line it sits on and
+ *  a short snippet of that line around it. `matches` are [{start, end}]
+ *  UTF-16 offsets into `text`, in ascending order. At most `limit` rows are
+ *  returned, as { index, line, column, before, match, after }; the snippet
+ *  keeps up to `pad` characters of context on each side inside its line, with
+ *  an ellipsis where text was cut. */
+export function matchRows(text, matches, limit = 8, pad = 40) {
+  const s = String(text ?? "");
+  const list = Array.isArray(matches) ? matches : [];
+  const out = [];
+  let line = 1;
+  let lineStart = 0;
+  for (let i = 0; i < list.length && out.length < limit; i++) {
+    const m = list[i];
+    if (!m || !Number.isFinite(m.start) || m.start < 0) continue;
+    while (lineStart <= s.length) {
+      const nl = s.indexOf("\n", lineStart);
+      if (nl === -1 || nl >= m.start) break;
+      line += 1;
+      lineStart = nl + 1;
+    }
+    const end = Number.isFinite(m.end) ? Math.min(s.length, Math.max(m.start, m.end)) : m.start;
+    const nl = s.indexOf("\n", lineStart);
+    const lineEnd = nl === -1 ? s.length : nl;
+    const a = Math.max(lineStart, m.start - pad);
+    const b = Math.min(lineEnd, end + pad);
+    out.push({
+      index: i,
+      line,
+      column: m.start - lineStart + 1,
+      before: (a > lineStart ? "…" : "") + s.slice(a, m.start),
+      match: s.slice(m.start, end),
+      after: s.slice(end, b) + (b < lineEnd ? "…" : ""),
+    });
+  }
+  return out;
 }
 
 /** Paths inside the mod are POSIX; only native commands see backslashes. */

@@ -12,10 +12,12 @@
 // 状态从原标题判断（实时 agent.status 在通知到达时可能已经变了），
 // 详情尽量从 agents()/panes() 取，取不到就用原文 body 解析出工作区/标签。
 // 转发哪些状态由 shared("win-toast.kinds") 决定，默认 ["blocked", "done"]。
+// Herdr 窗口在前台（window().active）时不发系统通知：应用内 toast 已经能看见，
+// 再弹 Windows 横幅就重复了。
 
 import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { props, closeOverlay, run, theme, hc, checking, agents, panes, spaces, shared } from "herdr";
+import { props, closeOverlay, run, theme, hc, checking, agents, panes, spaces, shared, window as herdrWindow } from "herdr";
 
 const DOT = { error: "blocked", warning: "working", success: "done", info: "accent" };
 
@@ -125,6 +127,8 @@ let last = { key: "", at: 0 };
 
 function forward(p, v) {
   if (!p || (!v.title && !v.body)) return;
+  // 窗口在前台：应用内 toast 已经可见，不再发系统通知（也没有窗口信息时照常转发）。
+  if (herdrWindow()?.active) return;
   // agent 状态类通知按 kinds 过滤；应用错误等其他通知照常转发。
   if (v.kind && !allowedKinds().includes(v.kind)) return;
   const title = String(v.title ?? "").replace(/\s+/g, " ").trim() || "Herdr";

@@ -9,3 +9,5 @@
 **外观**：挂成 panel（`bare: true`）时根节点直接复用布局里终端 tab 的 `content.pane`——边框、圆角跟着终端卡片走；背景同样叠层：pane 的 `background` 打底，主题 `background` 以 `terminal_opacity` 叠两层（终端里主题背景在默认背景和内容层各出现一次，实测透出约 9%），最后按圆角裁剪内部条带（`overflow_hidden`）。样式只在布局一处维护，侧栏自动跟随。
 
 **验证**：`herdr-app check ~/.config/herdr-app/mods/code-editor`；打开侧栏、打开文件、`Ctrl+S` 保存、标题栏全屏/还原、终端链接跳转；`herdr-app status` 的 `errors` 为 `[]`。
+
+**快捷键的坑**：`EditorState` 正文在键盘上下文链里只暴露 `Input`，不继承外层 `key_context("CodeEditor")`——`Ctrl+F`/`Ctrl+H` 必须额外用纯 `Input` 上下文绑定，否则被编辑器内置的 Emacs 键吞掉、根元素连 `on_key_down` 都收不到。副作用：Herdr 里其他输入框的 Emacs Ctrl+F/Ctrl+H 让给了本 mod（动作只挂在根元素上，焦点在别处时派发不到、不会误触）。

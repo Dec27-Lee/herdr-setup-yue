@@ -71,6 +71,17 @@ ok(fuzzyScore("ab", "a/b") > fuzzyScore("ab", "aa/b"),
 ok(fuzzyScore("patyml", "cords.patch.yml") > fuzzyScore("p", "cords.patch.yml"),
   "fuzzyScore rewards matching more query characters");
 
+// fuzzyPositions: which characters a quick-open result should highlight.
+import { fuzzyPositions } from "../pure.js";
+
+eq(JSON.stringify(fuzzyPositions("", "a/b")), "[]", "fuzzyPositions empty query -> none");
+eq(JSON.stringify(fuzzyPositions("ab", "a/b")), "[0,2]", "fuzzyPositions finds a subsequence");
+eq(JSON.stringify(fuzzyPositions("MAIN", "src/main.ts")), "[4,5,6,7]",
+  "fuzzyPositions is case-insensitive");
+eq(JSON.stringify(fuzzyPositions("zzz", "a/b")), "[]", "fuzzyPositions no match -> empty");
+eq(JSON.stringify(fuzzyPositions("ab", "axxb")), "[0,3]",
+  "fuzzyPositions takes the leftmost occurrence");
+
 // isMarkdown: the extensions that wrap and can preview.
 ok(isMarkdown("README.md"), "isMarkdown md");
 ok(isMarkdown("docs/guide.MARKDOWN"), "isMarkdown case-insensitive .markdown");
@@ -178,6 +189,30 @@ eq(rowAtOffset(62, 10), 2, "rowAtOffset two rows down is row 2");
 eq(rowAtOffset(9999, 5), 4, "rowAtOffset clamps to the last row");
 eq(rowAtOffset(100, 0), 0, "rowAtOffset empty tree is row 0");
 eq(rowAtOffset(-5, 5), 0, "rowAtOffset negative offset is row 0");
+
+// matchRows: the find bar's match list rows (line, column, snippet around each match).
+import { matchRows } from "../pure.js";
+
+const findText = "alpha\nbeta side\ngamma 侧栏 delta\n侧栏 again\n";
+const findMatchesOf = (t, q) => {
+  const out = [];
+  let i = t.indexOf(q);
+  while (i >= 0) { out.push({ start: i, end: i + q.length }); i = t.indexOf(q, i + q.length); }
+  return out;
+};
+let rows = matchRows(findText, findMatchesOf(findText, "侧栏"), 8);
+eq(rows.length, 2, "matchRows returns one row per match");
+eq(rows[0].line, 3, "matchRows reports the 1-based line");
+eq(rows[0].column, 7, "matchRows reports the 1-based column");
+eq(rows[0].match, "侧栏", "matchRows keeps the matched text");
+eq(rows[1].line, 4, "matchRows advances to later lines");
+rows = matchRows(findText, findMatchesOf(findText, "侧栏"), 1);
+eq(rows.length, 1, "matchRows honors the limit");
+rows = matchRows(findText, findMatchesOf(findText, "delta"), 8, 1);
+ok(rows[0].before.startsWith("…"), "matchRows marks a cut before the snippet");
+eq(matchRows("", [], 8).length, 0, "matchRows empty text has no rows");
+eq(matchRows("abc", [{ start: 0, end: 1 }], 8)[0].after, "bc",
+  "matchRows keeps the rest of the line after the match");
 
 // dropTarget: VS Code style tab drag landing (tab bar insert vs editor-area split).
 import { dropTarget } from "../pure.js";

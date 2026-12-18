@@ -3,6 +3,18 @@
 > 本文件只在准备提交、发布到 GitHub 前更新，不随日常开发逐条追加。
 > 格式：`## vX.Y.Z — YYYY-MM-DD`，条目用中文，版本按从新到旧排列。
 
+## v0.1.13 — 2026-12-18
+
+- `code-editor`：编辑器正文的 `Ctrl+F` / `Ctrl+H` / `Ctrl+P` 改由纯 `Input` 上下文的键绑定接住——0.1.21 实测 `EditorState` 的键盘上下文链只有 `Input`，不继承外层 `key_context("CodeEditor")`，之前这些键被编辑器内置的 Emacs 键吞掉；焦点在文件树时 `Ctrl+F` 仍是文件搜索。
+- `code-editor`：快速打开结果里命中的字符用强调色加粗；选中文件后文件树自动展开上级文件夹、滚动并短暂高亮（VS Code 的 auto reveal）。
+- `code-editor`：查找框下方新增匹配列表：`行号:列` + 关键词片段（强调色加粗），只取当前匹配前后各 30 条并随 Enter/点击跟随（ScrollHandle）；点击任一行跳到该处。
+- `code-editor`：跳转匹配时先把焦点临时交给编辑器触发滚动、下一拍再还给查找框（查找框有焦点时编辑器不会滚动；源码正文的选区在失焦后也不可见，这是 Herdr 的限制）。
+- `code-editor`：Markdown 源码模式下按 `Ctrl+F` 自动切到「预览」：每处匹配铺琥珀色底、当前匹配强调色底（`TextView.highlight_range`），关闭查找后自动切回源码；普通代码文件没有范围高亮 API，用匹配列表 + 滚动定位。
+- `code-editor`：快速打开用上下键移动时列表跟随当前项滚动；点击文件树会把键盘焦点拿进侧栏，点击已打开的当前文件也补一次编辑器聚焦。
+- `win-toast`：Herdr 窗口在前台（`window().active`）时不再发 Windows 系统通知，只保留应用内 toast。
+- 文档：README / RECIPE / AGENTS / CLAUDE / `docs/current-setup.md` 同步上述行为与限制。
+- 测试：纯函数新增 `fuzzyPositions`、`matchRows`、`rowAtOffset` 及对应用例。
+
 ## v0.1.12 — 2026-12-18
 
 - `code-editor`：编辑器侧栏按 space 记住三种状态——收起 / 展开 / 全屏，切换 space 时恢复各自的记忆，不再把全屏带到别的 space；旧版布尔记忆（开 / 关）自动迁移。

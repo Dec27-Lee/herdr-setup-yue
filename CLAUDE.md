@@ -54,7 +54,7 @@ cd herdr-setup-yue
 | `mods/ce-tab-menu/` | 页签右键菜单（code-editor 必需） |
 | `mods/pane-equalize/` | 克隆自内置 `pane`：自动均分、终端标题优先、焦点跟随鼠标 |
 | `mods/tabs-plus/` | 克隆自内置 `tabs`：`+` 右边加「文件」按钮（侧栏开关）；挂载 code-editor 时隐藏自带的 Files/Changes 按钮 |
-| `mods/win-toast/` | 把 Herdr 通知转发到 Windows 通知中心（仅 Windows）；通知文案换成「工作区 · 标签」+「状态 · 终端标题」，转发哪些 agent 状态由 `shared("win-toast.kinds")` 控制（默认 blocked + done） |
+| `mods/win-toast/` | 把 Herdr 通知转发到 Windows 通知中心（仅 Windows；Herdr 窗口在前台时不发，只留应用内 toast）；通知文案换成「工作区 · 标签」+「状态 · 终端标题」，转发哪些 agent 状态由 `shared("win-toast.kinds")` 控制（默认 blocked + done） |
 | `themes/vercel-soft.json` | 当前主题 |
 | `fragments/` | `settings.json` / `keys.json` 的合并片段 |
 | `manifest.json` | 机器可读的组件清单（源、目标、合并方式、验证命令） |

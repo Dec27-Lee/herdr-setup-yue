@@ -8,6 +8,7 @@
 
 - 仅 Windows 有意义；其他平台用自带 toast。
 - 只转发 Herdr 自己 `notify()` 的通知；普通终端命令跑完不会触发。
+- **Herdr 窗口在前台时不发系统通知**（`window().active`）：这时应用内 toast 已经能看见，只保留应用内提示；切到别的应用或最小化后才弹 Windows 通知。
 - 仍保留应用内通知，不是替换关系（具体以 `main.js` 为准）。
 - 文案里「工作区」= space 名（`space_name`）+ tab 名（`tab_name`），不含完整路径。
 

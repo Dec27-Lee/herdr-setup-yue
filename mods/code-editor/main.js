@@ -8,7 +8,7 @@ import {
   setShared, settings, shared, spaces, theme, watchFolder, window,
 } from "herdr";
 import * as io from "./io.js";
-import { dropTarget, findIndexFrom, findMatches, fuzzyScore, isMarkdown, lineOffset, panelStateOf, panelStep, rowAtOffset, toNative, toPosix } from "./pure.js";
+import { dropTarget, findIndexFrom, findMatches, fuzzyPositions, fuzzyScore, isMarkdown, lineOffset, matchRows, panelStateOf, panelStep, rowAtOffset, toNative, toPosix } from "./pure.js";
 import { renderTree, rowIndex, visibleRows } from "./tree.js";
 import { renderTabs } from "./tabs.js";
 import { createEditor, renderEditor } from "./editorpane.js";
@@ -212,6 +212,10 @@ export default class CodeEditor extends View {
     this.quickIndex = 0;
     this.quickFiles = null;
     this.quickLoading = false;
+    // 快速打开列表的滚动句柄：上下键移动时让当前项保持可见。
+    this.quickScroll = ScrollHandle.new();
+    // 查找浮层匹配列表的滚动句柄：翻到第 N 个匹配时让列表跟着当前行。
+    this.findScroll = ScrollHandle.new();
     // 键盘焦点所在的区域：Ctrl+F 在文件树里触发快速打开，在文件区里触发文件内查找/替换。
     this.focusArea = "editor";
     // 指针最近悬停的区域（tree / editor）：点文件树后打开文件会把键盘焦点交给编辑器，
@@ -222,6 +226,8 @@ export default class CodeEditor extends View {
     this.find = {
       open: false, replaceOpen: false, query: "", replacement: "", caseSensitive: false,
       matches: [], index: -1, input: null, replaceInput: null,
+      // Markdown 源码打开查找时自动切到预览，记下页签以便关闭时切回。
+      autoPreview: null,
     };
     this.closeConfirm = null;
     this.othersConfirm = null;
@@ -251,12 +257,15 @@ export default class CodeEditor extends View {
       return;
     }
 
-    // gpui-base 的编辑器/输入框自己消费了 ctrl-f（Emacs 风格的向右移光标）等按键，
+    // gpui-base 的编辑器控件自己消费了 ctrl-f（Emacs 风格的向右移光标）等按键，
     // 根元素的 on_key_down 收不到它们。改用 GPUI 的 key binding + action：
     // 只在带 key_context 的编辑器/输入控件获得焦点时匹配，不影响终端和其他 mod。
-    // 编辑器自身也声明了上下文（Editor/TextInput/Input），同一 chord 的命中会按上下文
-    // 具体度取舍；这里同时注册“CodeEditor && 编辑器上下文”的更具体绑定，压过内置的
-    // ctrl-f / ctrl-h，并保留纯 CodeEditor 作为兜底。
+    // 两个坑（0.1.21 实测）：
+    // 1. EditorState 的正文只在键盘上下文链里暴露 "Input"，不继承外层 div 的
+    //    key_context("CodeEditor")——所以「CodeEditor && …」的绑定对正文无效；
+    //    正文必须单独用纯 "Input" 上下文绑定。
+    // 2. 处理函数只挂在根元素上：焦点在别的 mod 的输入框里时派发不到这里，不会误触；
+    //    代价是那些输入框里的 Emacs 风格 ctrl-f / ctrl-h 让给了本 mod。
     try {
       const contexts = ["CodeEditor && Editor", "CodeEditor && TextInput", "CodeEditor && Input", "CodeEditor"];
       const bindings = [];
@@ -269,6 +278,11 @@ export default class CodeEditor extends View {
           { keystroke: "ctrl-w", action: "code-editor-close-tab", context },
         );
       }
+      bindings.push(
+        { keystroke: "ctrl-f", action: "code-editor-find", context: "Input" },
+        { keystroke: "ctrl-h", action: "code-editor-replace", context: "Input" },
+        { keystroke: "ctrl-p", action: "code-editor-quick-open", context: "Input" },
+      );
       cx.bind_keys(bindings);
     } catch {}
 
@@ -1005,6 +1019,9 @@ export default class CodeEditor extends View {
       this.setActiveGroup(existing.g.id, cx);
       this.activateInGroup(existing.g, existing.index, cx);
       if (line != null) this.locate(line, column, existing.g);
+      // 点的就是当前页签时 activateInGroup 会直接返回；这里补一次焦点，
+      // 让点了文件树里的当前文件之后快捷键依然生效。
+      else this.focusGroupEditor(existing.g);
       return;
     }
     const root = this.rootFor(path);
@@ -1020,6 +1037,7 @@ export default class CodeEditor extends View {
       this.setActiveGroup(duplicate.g.id, cx);
       this.activateInGroup(duplicate.g, duplicate.index, cx);
       if (line != null) this.locate(line, column, duplicate.g);
+      else this.focusGroupEditor(duplicate.g);
       return;
     }
     const g = this.activeGroupObj();
@@ -1783,14 +1801,31 @@ export default class CodeEditor extends View {
     scored.sort((a, b) => b.score - a.score || a.path.length - b.path.length || a.path.localeCompare(b.path));
     this.quickResults = scored.slice(0, 50).map((item) => item.path);
     this.quickIndex = clamp(this.quickIndex, 0, Math.max(0, this.quickResults.length - 1));
+    if (this.quickOpen) this.scrollQuick(cx);
     cx.notify();
+  }
+
+  // 让快速打开的当前项保持在列表可见范围内：列表是普通 overflow 滚动区，
+  // ScrollHandle.scroll_to_item 按子项下标滚动，等这一帧布局完成再请求。
+  scrollQuick(cx) {
+    const index = Math.max(0, this.quickIndex);
+    cx.timer.after(30, (tcx) => {
+      if (!this.quickOpen) return;
+      try { this.quickScroll.scroll_to_item(index); } catch {}
+      tcx.notify();
+    });
   }
 
   chooseQuick(cx) {
     const path = this.quickResults[this.quickIndex];
     this.closeQuick(cx);
     if (!path) return;
-    cx.spawn(async (cx) => { await this.openFile(path, null, null, cx); });
+    // 打开后在文件树里展开上级文件夹并定位高亮（VS Code 的 auto reveal），
+    // 搜索结果不只在弹窗里可见，侧栏也能看到文件的位置。
+    cx.spawn(async (scx) => {
+      await this.openFile(path, null, null, scx);
+      await this.revealPath(path, scx);
+    });
   }
 
   closeQuick(cx) {
@@ -1832,6 +1867,18 @@ export default class CodeEditor extends View {
     const f = this.find;
     const wasOpen = f.open;
     if (withReplace) f.replaceOpen = true;
+    // Markdown 源码模式下打开查找：自动切到「预览」。编辑器控件没有范围高亮 API，
+    // 而预览用的 TextView 能把每一处匹配都铺色（VS Code 的 findMatchHighlight 效果）；
+    // 关闭查找时再切回源码（closeFind 里还原）。
+    if (!wasOpen) {
+      const tab = g.tabs[g.active];
+      const rel = g.editorRel ?? tab?.path ?? "";
+      if (tab && isMarkdown(rel) && tab.mode !== "preview") {
+        tab.mode = "preview";
+        f.autoPreview = { path: rel };
+        this.schedulePersist(cx);
+      }
+    }
     f.open = true;
     // 首次打开时若编辑器里有单行选区，拿它当查找词（VS Code 行为）；已打开则全选查找框内容。
     try {
@@ -1851,7 +1898,7 @@ export default class CodeEditor extends View {
       }
     } catch {}
     this.focusArea = "find";
-    this.findInput.focus();
+    try { this.findInput.focus(); } catch {}
     cx.timer.after(60, () => {
       if (this.find.open && this.focusArea === "find") this.findInput?.focus();
     });
@@ -1861,6 +1908,15 @@ export default class CodeEditor extends View {
   closeFind(cx, refocus = true) {
     const f = this.find;
     if (!f?.open) return;
+    // 因查找自动切到预览的 Markdown：关闭查找时切回源码。
+    const auto = f.autoPreview;
+    f.autoPreview = null;
+    if (auto) {
+      const hit = this.findTab(auto.path);
+      const tab = hit?.g.tabs[hit.index];
+      if (tab && tab.mode === "preview") tab.mode = "source";
+      if (cx) this.schedulePersist(cx);
+    }
     f.open = false;
     f.matches = [];
     f.index = -1;
@@ -1873,6 +1929,35 @@ export default class CodeEditor extends View {
       this.focusArea = "editor";
     }
     if (cx) cx.notify();
+  }
+
+  // 查找浮层里列出的匹配行：取当前匹配前后各 30 条，随 Enter / 点击自动跟随。
+  findWindowFrom(f) {
+    const total = f.matches.length;
+    const span = 60;
+    const current = f.index >= 0 ? f.index : 0;
+    return Math.max(0, Math.min(current - Math.floor(span / 2), Math.max(0, total - span)));
+  }
+
+  findRows(text, f) {
+    if (!f.query || !f.matches.length) return [];
+    const span = 60;
+    const from = this.findWindowFrom(f);
+    return matchRows(text, f.matches.slice(from, from + span), span)
+      .map((r) => ({ ...r, index: from + r.index }));
+  }
+
+  // 匹配列表是普通 overflow 滚动区：把当前匹配那一行滚到可见范围。
+  // ScrollHandle 按直接子项下标定位，行下标 = 当前匹配在窗口内的偏移。
+  scrollFindList(cx) {
+    const f = this.find;
+    if (!f?.open || !f.matches.length || !cx) return;
+    const row = Math.max(0, (f.index >= 0 ? f.index : 0) - this.findWindowFrom(f));
+    cx.timer.after(30, (tcx) => {
+      if (!this.find.open) return;
+      try { this.findScroll.scroll_to_item(row); } catch {}
+      tcx.notify();
+    });
   }
 
   refreshFind(cx, select) {
@@ -1890,6 +1975,7 @@ export default class CodeEditor extends View {
     try { cur = editor?.selected_range()?.start ?? 0; } catch {}
     f.index = findIndexFrom(f.matches, cur);
     if (select && editor) this.selectMatch(f.index);
+    this.scrollFindList(cx);
     if (cx) cx.notify();
   }
 
@@ -1907,9 +1993,17 @@ export default class CodeEditor extends View {
     if (!f.matches.length) { if (cx) cx.notify(); return; }
     const n = f.matches.length;
     f.index = ((f.index + dir) % n + n) % n;
+    // 编辑器只在“自己持有键盘焦点”时才把选区滚进视野；查找时焦点在查找框里，
+    // 先短暂把焦点交给编辑器让它滚动，下一拍再把焦点还给查找框，继续回车/输入不受影响。
+    const g = this.activeGroupObj();
+    try { g?.editor?.focus(); } catch {}
     this.selectMatch(f.index);
-    // 点查找条箭头会把焦点从输入框带走，点完仍留在查找框里方便继续输入/回车。
-    try { this.findInput?.focus(); } catch {}
+    this.scrollFindList(cx);
+    if (cx) cx.timer.after(16, (tcx) => {
+      if (!this.find.open) return;
+      try { this.findInput?.focus(); } catch {}
+      tcx.notify();
+    });
     if (cx) cx.notify();
   }
 
@@ -2017,12 +2111,14 @@ export default class CodeEditor extends View {
       }
       if (key === "arrowdown" || key === "down") {
         this.quickIndex = clamp(this.quickIndex + 1, 0, Math.max(0, this.quickResults.length - 1));
+        this.scrollQuick(cx);
         cx.stop_propagation();
         cx.notify();
         return;
       }
       if (key === "arrowup" || key === "up") {
         this.quickIndex = clamp(this.quickIndex - 1, 0, Math.max(0, this.quickResults.length - 1));
+        this.scrollQuick(cx);
         cx.stop_propagation();
         cx.notify();
         return;
@@ -2228,7 +2324,7 @@ export default class CodeEditor extends View {
         .tooltip(path).child(path)))
       .when(!path, (el) => el.child(div().flex_1()))
       .child(this.iconButton("ce-reload-file", ICON_REFRESH, "刷新", (ecx) => this.reloadCurrent(ecx)))
-      .child(this.iconButton("ce-search", ICON_SEARCH, "搜索文件", (ecx) => this.openQuick(ecx)))
+      .child(this.iconButton("ce-search", ICON_SEARCH, "搜索文件（Ctrl+P）", (ecx) => this.openQuick(ecx)))
       .child(this.iconButton("ce-open", ICON_OPEN, "打开文件…", (ecx) => this.openFileDialog(ecx)));
   }
 
@@ -2260,7 +2356,17 @@ export default class CodeEditor extends View {
       onToggleReplace: (ecx) => { f.replaceOpen = !f.replaceOpen; ecx.notify(); },
       onNext: (ecx) => this.findNext(1, ecx),
       onPrev: (ecx) => this.findNext(-1, ecx),
+      // 匹配列表：只取当前匹配附近的一段（前后各 30 条），按 Enter 翻到很后面的匹配时
+      // 列表始终跟着当前项，不需要额外滚动。
+      rows: this.findRows(g.editor.value(), f),
+      // Markdown 预览里给全部匹配铺底色（TextView.highlight_range 仅预览可用）。
+      previewRanges: f.query && f.matches.length
+        ? f.matches.slice(0, 300).map((m, i) => ({ start: m.start, end: m.end, current: i === f.index }))
+        : [],
+      onJump: (index, ecx) => { f.index = index; this.selectMatch(index); this.scrollFindList(ecx); ecx.notify(); },
       onClose: (ecx) => this.closeFind(ecx),
+      // 匹配列表的滚动句柄：当前匹配那行保持在可见范围。
+      scrollHandle: this.findScroll,
       onReplace: (ecx) => this.replaceOne(ecx),
       onReplaceAll: (ecx) => this.replaceAll(ecx),
     } : null;
@@ -2277,6 +2383,7 @@ export default class CodeEditor extends View {
       previewText,
       remote: this.on != null,
       find: findCtx,
+      // 临时探针：编辑器外层元素是否还能收到按键（编辑器吞键时这里不会有日志）。
       // 每个分栏里的按钮都先把它所在的分组设为 active group，再走原有按 active group 操作的方法。
       onSetMode: (next, ecx) => { this.setActiveGroup(g.id, ecx); this.setModeInGroup(g, g.active, next, ecx); },
       onSave: (ecx) => { this.setActiveGroup(g.id, ecx); this.saveCurrent(ecx); },
@@ -2373,6 +2480,27 @@ export default class CodeEditor extends View {
         .child(div().text_size(12.5).text_color(t.foreground).child(baseName(d.path))));
   }
 
+  // 快速打开结果的路径：命中查询的字符用强调色加粗（VS Code 风格），其余保持原样。
+  quickLabel(path, t) {
+    const hits = new Set(fuzzyPositions(this.quickQuery.trim(), path));
+    if (!hits.size) return div().truncate().text_size(12).child(path);
+    // 按「命中 / 未命中」切成连续的段，每段是一个文本子元素；整串只有一两种段，
+    // 用 flex 行横向排布，避免逐字符建节点。
+    const segments = [];
+    for (let i = 0; i < path.length; i++) {
+      const hit = hits.has(i);
+      const last = segments[segments.length - 1];
+      if (last && last.hit === hit) last.text += path[i];
+      else segments.push({ text: path[i], hit });
+    }
+    let row = div().flex().flex_1().items_center().min_w(0).overflow_hidden().text_size(12);
+    for (const seg of segments) {
+      const part = div().flex_none().child(seg.text);
+      row = row.child(seg.hit ? part.text_color(t.accent).font_semibold() : part);
+    }
+    return row;
+  }
+
   renderQuick(cx, t) {
     if (!this.quickInput) return this.empty("ce-empty-quick", "", t.dim);
     return h_flex().absolute().top(74).left(0).right(0).justify_center()
@@ -2386,13 +2514,14 @@ export default class CodeEditor extends View {
             .bg(t.background).text_size(12.5).text_color(t.foreground))
           .child(div().text_size(10).text_color(t.dim).child("Esc")))
         .child(v_flex().flex_1().min_h(0).max_h(320).overflow_y_scrollbar().p(4).gap(1)
+          .track_scroll(this.quickScroll)
           .when(this.quickLoading, (el) => el.child(div().p(6).text_size(11).text_color(t.dim).child("Loading files…")))
           .when(!this.quickLoading && !this.quickResults.length, (el) => el.child(div().p(6).text_size(11).text_color(t.dim).child("No files")))
           .children(this.quickResults.map((path, index) => h_flex().id(`ce-q-${index}`).h(26).px(8).items_center().rounded(5)
             .when(index === this.quickIndex, (el) => el.bg(t.selected))
             .hover((s) => s.bg(t.hover))
             .on_click((_event, cx) => { cx.stop_propagation(); this.quickIndex = index; this.chooseQuick(cx); })
-            .child(div().truncate().text_size(12).child(path))))));
+            .child(this.quickLabel(path, t))))));
   }
 
   render(cx) {
@@ -2418,8 +2547,10 @@ export default class CodeEditor extends View {
       .child(v_flex().id("ce-tree-side").w(this.treeWidth).flex_none().min_w(160).max_w(520).min_h(0)
         .border_r(1).border_color(t.border)
         // 记录焦点区域：在文件树里按 Ctrl+F 触发快速打开，在文件区按 Ctrl+F 是文件内查找。
+        // 点击文件树同时把键盘焦点拿进来：侧栏是靠按钮/Alt+E 打开的，不点进来焦点还在终端上，
+        // 快捷键（Ctrl+P / Ctrl+F）会被终端吃掉，看起来像“没反应”。
         .on_hover((over) => { if (over) this.hoverArea = "tree"; })
-        .on_mouse_down("left", (_event, _cx) => { this.focusArea = "tree"; })
+        .on_mouse_down("left", (_event, _cx) => { this.focusArea = "tree"; try { this.handle.focus(); } catch {} })
         .child(renderTree({
           root: this.root,
           epoch: this.treeEpoch ?? 0,

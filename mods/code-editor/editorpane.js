@@ -142,7 +142,45 @@ function findBar(ctx, t, k) {
       .child(div().w(18).flex_none())
       .child(f.replaceInput ? input(`ce-replace-input${k}`, f.replaceInput) : div().w(200))
       .child(action("ce-replace-one", "替换", t, (cx) => f.onReplace(cx), false, k))
-      .child(action("ce-replace-all", "全部替换", t, (cx) => f.onReplaceAll(cx), true, k))));
+      .child(action("ce-replace-all", "全部替换", t, (cx) => f.onReplaceAll(cx), true, k))))
+    // 匹配列表：列出每一处匹配（行号 + 片段），关键词用强调色标出；点击跳到该处。
+    // 编辑器控件没有“给所有匹配范围着色”的接口，这是让每处匹配都可看见、可点击的方式。
+    .when((f.rows ?? []).length > 0, (el) => el.child(v_flex().id(`ce-find-list${k}`).max_h(180).min_h(0)
+      .overflow_y_scrollbar().border_t(1).border_color(t.border).p(2).gap(1)
+      .when(Boolean(f.scrollHandle), (list) => list.track_scroll(f.scrollHandle))
+      .children(f.rows.map((r) => h_flex().id(`ce-find-row-${r.index}${k}`).h(20).px(4).gap(6).flex_none().items_center()
+        .rounded(4).cursor_pointer().text_size(11)
+        .when(r.index === f.index, (row) => row.bg(t.selected))
+        .hover((s) => s.bg(t.hover))
+        .on_click((_e, cx) => { cx.stop_propagation(); f.onJump(r.index, cx); })
+        .child(div().flex_none().min_w(40).text_color(t.dim).child(`${r.line}:${r.column}`))
+        .child(h_flex().flex_1().min_w(0).overflow_hidden().items_center()
+          .child(div().flex_none().text_color(t.muted).child(r.before))
+          .child(div().flex_none().text_color(t.accent).font_semibold().child(r.match))
+          .child(div().flex_none().text_color(t.muted).child(r.after)))))));
+}
+
+// #rrggbb 拼 alpha 后缀；非 6 位 hex 原样返回。
+function withAlpha(c, aa) {
+  return typeof c === "string" && /^#[0-9a-fA-F]{6}$/.test(c) ? c + aa : c;
+}
+
+// Markdown 预览：TextView 支持按源文本偏移铺底色（highlight_range），
+// 所以预览模式能给查找的每一处匹配上背景色（编辑器正文做不到——EditorState 没有高亮 API）。
+// 全部匹配用半透明琥珀色，当前匹配用更亮的强调色；偏移是 UTF-16，直接对应 markdown 源。
+// 数据在 ctx.find.previewRanges（由 main.js 的查找上下文传入）。
+function previewView(ctx, text, t, k) {
+  let view = TextView.markdown(`ce-md-text${k}`, text).w_full().selectable(true);
+  const ranges = ctx.find?.previewRanges ?? [];
+  const len = text.length;
+  for (const r of ranges) {
+    if (!r) continue;
+    const start = Math.max(0, Number(r.start) || 0);
+    const end = Math.min(len, Number(r.end) || 0);
+    if (end <= start) continue;
+    view = view.highlight_range(start, end, withAlpha(r.current ? t.accent : t.ansi3, r.current ? "cc" : "73"));
+  }
+  return view;
 }
 
 export function renderEditor(ctx) {
@@ -158,7 +196,7 @@ export function renderEditor(ctx) {
   const content = markdown && mode === "preview"
     ? v_flex().id(`ce-md-preview${k}`).flex_1().min_h(0).w_full().overflow_y_scrollbar().p(16)
       .text_color(t.foreground).text_size(13.5)
-      .child(TextView.markdown(`ce-md-text${k}`, previewTextOf(ctx.previewText)).w_full().selectable(true))
+      .child(previewView(ctx, previewTextOf(ctx.previewText), t, k))
     : v_flex().id(`ce-editor-wrap${k}`).key_context("CodeEditor").flex_1().min_h(0)
       .child(v_flex().id(`ce-editor-wrap-editor${k}`).key_context("Editor").flex_1().min_h(0)
         .child(v_flex().id(`ce-editor-wrap-input${k}`).key_context("TextInput").flex_1().min_h(0)
