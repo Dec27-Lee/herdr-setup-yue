@@ -3,6 +3,15 @@
 > 本文件只在准备提交、发布到 GitHub 前更新，不随日常开发逐条追加。
 > 格式：`## vX.Y.Z — YYYY-MM-DD`，条目用中文，版本按从新到旧排列。
 
+## v0.1.12 — 2026-12-18
+
+- `code-editor`：编辑器侧栏按 space 记住三种状态——收起 / 展开 / 全屏，切换 space 时恢复各自的记忆，不再把全屏带到别的 space；旧版布尔记忆（开 / 关）自动迁移。
+- `code-editor`：修复全屏编辑时切到「侧栏收起」的 space 后工作区整片空白——终端区（`main`）与侧栏（`panel`）同时隐藏。现在收起侧栏、切 space、全屏中点「文件」按钮都会先还原终端区；侧栏与终端区同时隐藏时也会自动恢复。
+- `code-editor`：切换 space 时不再等 400ms 定时器：render 发现 space 变化后置位，由 60ms 快拍立即切换工作区，树与终端同时切过去，不再先停在旧 space 的内容上。
+- `code-editor`：文件树的滚动位置随 workspace 快照保存，切回某个 space 时回到原来的位置；之前每次切 space 都强制回到顶部。新增 `rowAtOffset()` 纯函数与测试。
+- `code-editor`：移除依赖 `tab.terminals` 的 `stableCwd`（0.1.21 的 `TabInfo` 无此字段，始终为 null），改用 `focused().space` 判断焦点是否还停在旧 space，避免先按旧目录重置一次。
+- 测试：`panelStep` 覆盖三态恢复、旧布尔迁移、pending 落地；`rowAtOffset` 覆盖偏移换算与边界。
+
 ## v0.1.11 — 2026-12-17
 
 - `install.ps1` / `verify.ps1`：修复 `herdr-app check` 通过却被判为失败。`herdr-app.exe` 是 GUI 子系统程序，裸调用时 PowerShell 不等待进程结束、`$LASTEXITCODE` 为 `$null`，`$null -ne 0` 恒成立；改用 `cmd /c` 包装（输出合并、同步等待、退出码可靠），并以输出里的 `check passed` 兜底。同时避免 `$ErrorActionPreference = 'Stop'` 下 check 的 stderr 报错变成提前终止的 `NativeCommandError`。

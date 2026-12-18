@@ -93,55 +93,91 @@ eq(normalizeMode("source", true), "source", "normalizeMode source stays source")
 eq(normalizeMode(undefined, true), "source", "normalizeMode unknown mode -> source");
 eq(normalizeMode("PREVIEW", true), "source", "normalizeMode is exact");
 
-// panelStep: the side panel's visibility is remembered per space.
-import { panelStep } from "../pure.js";
+// panelStep: the side panel's state (closed / open / full) is remembered per space.
+import { panelStateOf, panelStep } from "../pure.js";
 
 const panelState = (over = {}) => ({ space: null, seen: null, pending: null, mem: {}, ...over });
-const rememberOf = (r) => (r.remember ? `${r.remember.space}:${r.remember.open}` : null);
+const rememberOf = (r) => (r.remember ? `${r.remember.space}:${r.remember.state}` : null);
 
-// First look at a space keeps its current visibility and records it.
-let pr = panelStep(panelState(), true, "sp-a", 0);
+// Stored values: states pass through, older booleans migrate.
+eq(panelStateOf("open"), "open", "panelStateOf keeps open");
+eq(panelStateOf("closed"), "closed", "panelStateOf keeps closed");
+eq(panelStateOf("full"), "full", "panelStateOf keeps full");
+eq(panelStateOf(true), "open", "panelStateOf migrates true to open");
+eq(panelStateOf(false), "closed", "panelStateOf migrates false to closed");
+
+// First look at a space keeps what is shown and records it.
+let pr = panelStep(panelState(), "open", "sp-a", 0);
 eq(pr.action, null, "panelStep first look never runs a command");
-eq(rememberOf(pr), "sp-a:true", "panelStep first look records an open panel");
-pr = panelStep(panelState(), false, "sp-a", 0);
-eq(rememberOf(pr), "sp-a:false", "panelStep first look records a hidden panel");
+eq(rememberOf(pr), "sp-a:open", "panelStep first look records an open panel");
+pr = panelStep(panelState(), "closed", "sp-a", 0);
+eq(rememberOf(pr), "sp-a:closed", "panelStep first look records a hidden panel");
+pr = panelStep(panelState(), "full", "sp-a", 0);
+eq(rememberOf(pr), "sp-a:full", "panelStep first look records a maximized editor");
 
 // Switching to a space whose choice differs restores it.
-pr = panelStep(panelState({ space: "sp-b", seen: false, mem: { "sp-a": true } }), false, "sp-a", 100);
+pr = panelStep(panelState({ space: "sp-b", seen: "closed", mem: { "sp-a": "open" } }), "closed", "sp-a", 100);
 eq(pr.action, "show", "panelStep shows the panel a space remembers open");
-eq(JSON.stringify(pr.pending), JSON.stringify({ space: "sp-a", open: true, until: 1100 }),
+eq(JSON.stringify(pr.pending), JSON.stringify({ space: "sp-a", state: "open", until: 1100 }),
   "panelStep waits for the layout to catch up");
-pr = panelStep(panelState({ space: "sp-b", seen: true, mem: { "sp-a": false } }), true, "sp-a", 100);
+pr = panelStep(panelState({ space: "sp-b", seen: "open", mem: { "sp-a": "closed" } }), "open", "sp-a", 100);
 eq(pr.action, "hide", "panelStep hides the panel a space remembers closed");
+pr = panelStep(panelState({ space: "sp-b", seen: "open", mem: { "sp-a": "full" } }), "open", "sp-a", 100);
+eq(pr.action, "full", "panelStep maximizes the editor a space remembers full");
+pr = panelStep(panelState({ space: "sp-b", seen: "full", mem: { "sp-a": "open" } }), "full", "sp-a", 100);
+eq(pr.action, "show", "panelStep restores a maximized editor to open");
+pr = panelStep(panelState({ space: "sp-b", seen: "full", mem: { "sp-a": "closed" } }), "full", "sp-a", 100);
+eq(pr.action, "hide", "panelStep collapses a maximized editor the space remembers closed");
 
-// While the restore is in flight the old visibility is not a choice.
-const again = (r, mem, visible, space, now) =>
-  panelStep({ space: r.space, seen: r.seen, pending: r.pending, mem }, visible, space, now);
-let flight = panelStep(panelState({ space: "sp-b", seen: false, mem: { "sp-a": true } }), false, "sp-a", 100);
-let waiting = again(flight, { "sp-a": true }, false, "sp-a", 200);
+// A space that already matches is left alone.
+pr = panelStep(panelState({ space: "sp-b", seen: "open", mem: { "sp-a": "full" } }), "full", "sp-a", 100);
+eq(pr.action, null, "panelStep leaves a matching state alone");
+eq(pr.pending, null, "panelStep arms nothing when the state matches");
+
+// While the restore is in flight the old state is not a choice.
+const again = (r, mem, observed, space, now) =>
+  panelStep({ space: r.space, seen: r.seen, pending: r.pending, mem }, observed, space, now);
+let flight = panelStep(panelState({ space: "sp-b", seen: "open", mem: { "sp-a": "closed" } }), "open", "sp-a", 100);
+let waiting = again(flight, { "sp-a": "closed" }, "open", "sp-a", 200);
 eq(waiting.action, null, "panelStep does not repeat an in-flight restore");
-eq(waiting.remember, null, "panelStep does not record the stale visibility");
+eq(waiting.remember, null, "panelStep does not record the stale state");
 
 // The restore landing clears the pending state.
-let landed = again(flight, { "sp-a": true }, true, "sp-a", 200);
+let landed = again(flight, { "sp-a": "closed" }, "closed", "sp-a", 200);
 eq(landed.action, null, "panelStep takes no action once the restore lands");
 eq(landed.remember, null, "panelStep records nothing when the restore lands");
 eq(landed.pending, null, "panelStep clears pending when the restore lands");
 
-// A manual toggle in one space records that space only.
-pr = panelStep(panelState({ space: "sp-a", seen: true, mem: { "sp-a": true } }), false, "sp-a", 300);
-eq(rememberOf(pr), "sp-a:false", "panelStep records a manual hide in the shown space");
+// A manual change in one space records that space only.
+pr = panelStep(panelState({ space: "sp-a", seen: "open", mem: { "sp-a": "open" } }), "closed", "sp-a", 300);
+eq(rememberOf(pr), "sp-a:closed", "panelStep records a manual hide in the shown space");
 eq(pr.action, null, "panelStep does not fight a manual toggle");
+pr = panelStep(panelState({ space: "sp-a", seen: "open", mem: { "sp-a": "open" } }), "full", "sp-a", 300);
+eq(rememberOf(pr), "sp-a:full", "panelStep records fullscreen as its own state");
+pr = panelStep(panelState({ space: "sp-a", seen: "full", mem: { "sp-a": "full" } }), "open", "sp-a", 300);
+eq(rememberOf(pr), "sp-a:open", "panelStep records leaving fullscreen");
 
 // A restore that never lands gives up instead of looping.
-pr = panelStep(panelState({ space: "sp-a", seen: true, pending: { space: "sp-a", open: false, until: 100 } }), true, "sp-a", 500);
+pr = panelStep(panelState({ space: "sp-a", seen: "open", pending: { space: "sp-a", state: "closed", until: 100 } }), "open", "sp-a", 500);
 eq(pr.action, null, "panelStep gives up after the pending window");
 eq(pr.pending, null, "panelStep drops an expired pending state");
 
 // No space shown (or checking) leaves the state untouched.
-pr = panelStep(panelState({ space: "sp-a", seen: true, mem: { "sp-a": true } }), true, null, 0);
+pr = panelStep(panelState({ space: "sp-a", seen: "open", mem: { "sp-a": "open" } }), "open", null, 0);
 eq(pr.action, null, "panelStep needs a shown space");
 eq(pr.space, "sp-a", "panelStep keeps the last space without a shown one");
+
+// rowAtOffset: a saved tree scroll offset (px) maps back to a row index.
+import { rowAtOffset } from "../pure.js";
+
+eq(rowAtOffset(0, 10), 0, "rowAtOffset top is row 0");
+eq(rowAtOffset(6, 10), 0, "rowAtOffset padding alone stays row 0");
+eq(rowAtOffset(33, 10), 0, "rowAtOffset inside row 0 stays row 0");
+eq(rowAtOffset(34, 10), 1, "rowAtOffset past the first row is row 1");
+eq(rowAtOffset(62, 10), 2, "rowAtOffset two rows down is row 2");
+eq(rowAtOffset(9999, 5), 4, "rowAtOffset clamps to the last row");
+eq(rowAtOffset(100, 0), 0, "rowAtOffset empty tree is row 0");
+eq(rowAtOffset(-5, 5), 0, "rowAtOffset negative offset is row 0");
 
 // dropTarget: VS Code style tab drag landing (tab bar insert vs editor-area split).
 import { dropTarget } from "../pure.js";

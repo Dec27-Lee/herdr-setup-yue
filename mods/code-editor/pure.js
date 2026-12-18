@@ -101,45 +101,69 @@ export function fuzzyScore(query, path) {
   return score + 1 / (p.length + 1);
 }
 
-/** Side panel visibility, remembered per space. `state` holds the space and
- *  panel visibility last seen, plus a pending restore ({space, open, until})
- *  while layout() catches up with a run(). `mem` maps a space id to whether
- *  the panel was open there. Returns the layout action to take ("show" |
- *  "hide" | null), the choice to remember ({space, open} | null), and the
- *  next state. The first look at a space keeps its current visibility. */
-export function panelStep(state, visible, space, now) {
+/** A stored side-panel value as "closed" | "open" | "full". Older versions
+ *  stored booleans (true: open); anything unknown counts as "open", which
+ *  shows the editor instead of leaving a blank work area. */
+export function panelStateOf(value) {
+  if (value === "closed" || value === "open" || value === "full") return value;
+  return value === false ? "closed" : "open";
+}
+
+/** Side panel state, remembered per space: "closed" (hidden), "open", or
+ *  "full" (the editor maximized, terminal area hidden). `state` holds the
+ *  space and observed state last seen, plus a pending restore
+ *  ({space, state, until}) while layout() catches up with a run(). `mem` maps
+ *  a space id to the state it showed. Returns the layout action to take
+ *  ("show" | "hide" | "full" | null), the choice to remember
+ *  ({space, state} | null), and the next state. The first look at a space
+ *  keeps what is shown. */
+export function panelStep(state, observed, space, now) {
   const mem = state?.mem ?? {};
   let lastSpace = state?.space ?? null;
   let seen = state?.seen ?? null;
   let pending = state?.pending ?? null;
   let action = null;
   let remember = null;
+  const cur = panelStateOf(observed);
 
   if (space) {
-    // While a restore is in flight the panel still shows the old visibility:
+    // While a restore is in flight the layout still shows the old state:
     // don't read that as the person's choice.
     if (pending && (pending.space !== space || now >= pending.until)) pending = null;
-    if (pending && visible !== pending.open) {
+    if (pending && cur !== pending.state) {
       return { action, remember, space: lastSpace, seen, pending };
     }
-    if (pending) { pending = null; seen = visible; }
+    if (pending) { pending = null; seen = cur; }
 
     if (lastSpace !== space) {
       lastSpace = space;
-      seen = visible;
-      if (!Object.prototype.hasOwnProperty.call(mem, space)) remember = { space, open: visible };
-      else if (mem[space] !== visible) {
-        action = mem[space] ? "show" : "hide";
-        pending = { space, open: mem[space], until: now + 1000 };
+      seen = cur;
+      if (!Object.prototype.hasOwnProperty.call(mem, space)) remember = { space, state: cur };
+      else {
+        const want = panelStateOf(mem[space]);
+        if (want !== cur) {
+          action = want === "closed" ? "hide" : want === "open" ? "show" : "full";
+          pending = { space, state: want, until: now + 1000 };
+        }
       }
     } else if (seen === null) {
-      seen = visible;
-    } else if (seen !== visible) {
-      seen = visible;
-      remember = { space, open: visible };
+      seen = cur;
+    } else if (seen !== cur) {
+      seen = cur;
+      remember = { space, state: cur };
     }
   }
   return { action, remember, space: lastSpace, seen, pending };
+}
+
+/** Row index for a file-tree scroll offset in px. Rows are 28 px tall and the
+ *  tree pads its content by 6 px, so row i starts at 6 + 28 * i. Clamped to
+ *  [0, rows - 1]; an empty tree or a non-positive offset is row 0. */
+export function rowAtOffset(top, rows, height = 28, padding = 6) {
+  const n = Math.max(0, Math.floor(Number(rows) || 0));
+  const y = Number(top) || 0;
+  if (!n || y <= padding) return 0;
+  return Math.max(0, Math.min(n - 1, Math.floor((y - padding) / height)));
 }
 
 /** Paths inside the mod are POSIX; only native commands see backslashes. */

@@ -8,8 +8,8 @@ import {
   setShared, settings, shared, spaces, theme, watchFolder, window,
 } from "herdr";
 import * as io from "./io.js";
-import { dropTarget, findIndexFrom, findMatches, fuzzyScore, isMarkdown, lineOffset, panelStep, toNative, toPosix } from "./pure.js";
-import { renderTree, rowIndex } from "./tree.js";
+import { dropTarget, findIndexFrom, findMatches, fuzzyScore, isMarkdown, lineOffset, panelStateOf, panelStep, rowAtOffset, toNative, toPosix } from "./pure.js";
+import { renderTree, rowIndex, visibleRows } from "./tree.js";
 import { renderTabs } from "./tabs.js";
 import { createEditor, renderEditor } from "./editorpane.js";
 import { handleLink } from "./link.js";
@@ -102,20 +102,17 @@ function location() {
   const f = focused();
   const pane = f?.pane ? panes().find((p) => p.pane === f.pane) : null;
   const on = f?.pane === null ? (f.terminal?.includes("/") ? f.terminal.split("/")[0] : null) : space?.machine ?? null;
-  // 切换 space 后 focused() 可能还指向旧 space 的 pane；此时直接从新 space 自己的
-  // tabs/panes 结构里取 cwd，避免先按旧目录重置一次、再按新目录重置一次。
-  let stableCwd = null;
-  if (space) {
-    const tabs = space.tabs ?? [];
-    const tab = tabs.find((t) => t.active) ?? tabs[0];
-    for (const term of tab?.terminals ?? []) {
-      const p = term?.pane ? panes().find((x) => x.pane === term.pane) : null;
-      if (p?.cwd) { stableCwd = p.cwd; break; }
-    }
-  }
   // 焦点在 mod/浮层上时 focused() 没有 pane/cwd；不能用 space.folder 冒充 cwd，
   // 否则点一下侧栏就会把根目录切回 space 的默认文件夹、清空页签。
-  return { cwd: pane?.cwd || f?.cwd || null, stableCwd, folder: space?.folder ?? null, on, space: space?.id };
+  // focusSpace：focused() 报告的 space；切 space 的一瞬间它可能还是旧 space，
+  // 此时 cwd 属于旧目录，refreshIfDue 会等下一拍再用。
+  return {
+    cwd: pane?.cwd || f?.cwd || null,
+    focusSpace: f?.space ?? null,
+    folder: space?.folder ?? null,
+    on,
+    space: space?.id,
+  };
 }
 
 // 在布局树里找到本 mod 的 block，以及它所在的 stack 与祖先 id。
@@ -203,6 +200,9 @@ export default class CodeEditor extends View {
     this.rootLoaded = false;
     this.workspaceCache = new Map();
     this.treeEpoch = 0;
+    // 切 space 后 render 置位、由 60ms 快拍消费的标记；以及要还原的树滚动偏移。
+    this.needRefresh = false;
+    this.restoreScroll = 0;
     this.limited = false;
     this.error = null;
     this.quickInput = null;
@@ -241,7 +241,8 @@ export default class CodeEditor extends View {
     try { this.menuSeen = Number(shared("code-editor.menu")?.at) || 0; } catch { this.menuSeen = 0; }
     this.menuConfirm = null;
     this.reveal = null;
-    // 侧栏显隐按 space 记忆：panelMem 存每个 space 的选择，panel 是上次看到的布局状态。
+    // 侧栏状态按 space 记忆：panelMem 存每个 space 的 closed / open / full，
+    // panel 是上次看到的布局状态（space、观察值、待落地的还原）。
     this.panelMem = this.loadPanelMem();
     this.panel = { space: null, seen: null, pending: null };
 
@@ -286,6 +287,14 @@ export default class CodeEditor extends View {
       this.syncPanel();
       this.pollRequest(cx); this.pollSelfTest(cx); this.pollLinkTest(cx); this.pollLoadWatchdog(cx);
       this.pollReveal(cx);
+    });
+    // 切 space 时 render 会置位 needRefresh：这个快拍只查一个布尔值，
+    // 让工作区切换紧跟 space 切换，不必等 400ms 定时器（否则树会先停在上一个
+    // space 的内容上，再整棵换掉，看起来像“刷新了一下”）。
+    cx.timer.every(60, (cx) => {
+      if (!this.needRefresh) return;
+      this.needRefresh = false;
+      this.refreshIfDue(cx);
     });
     // 页签右键菜单的动作要立刻生效，用更短的轮询间隔。
     cx.timer.every(120, (cx) => this.pollMenu(cx));
@@ -479,8 +488,11 @@ export default class CodeEditor extends View {
     }
     const out = {};
     if (s && typeof s === "object" && !Array.isArray(s)) {
-      for (const [space, open] of Object.entries(s)) {
-        if (typeof open === "boolean") out[space] = open;
+      // 旧版本存的是布尔（开 / 关），统一成 "open" / "closed"；"full" 是新状态。
+      for (const [space, value] of Object.entries(s)) {
+        if (typeof value === "boolean" || value === "open" || value === "closed" || value === "full") {
+          out[space] = panelStateOf(value);
+        }
       }
     }
     return out;
@@ -506,9 +518,10 @@ export default class CodeEditor extends View {
     if (!loc.space && !loc.cwd) return;
     const on = loc.on ?? null;
     const space = loc.space ?? null;
-    // 切换 space 时 focused() 可能滞后；优先用新 space 自己的 pane cwd。
-    const rawCwd = space !== this.space && loc.stableCwd ? loc.stableCwd : loc.cwd;
-    const cwd = rawCwd ? toPosix(rawCwd) : null;
+    // 刚切 space 时 focused() 可能还指向旧 space 的 pane，它的 cwd 属于旧目录：
+    // 这一拍先不动，等焦点跟上来再切，避免先按旧目录重置一次、再按新目录重置一次。
+    if (space !== this.space && loc.focusSpace && loc.focusSpace !== space) return;
+    const cwd = loc.cwd ? toPosix(loc.cwd) : null;
     // 焦点在 mod 上（cwd 为 null）且 space 没变：保持现有 root，避免反复重置。
     if (!cwd && space === this.space) return;
     // 切到新 space 但焦点还没落到终端时，用该 space 的默认文件夹起步。
@@ -523,7 +536,7 @@ export default class CodeEditor extends View {
     this.resetWorkspace(cx);
   }
 
-  // 侧栏显隐按 space 记忆：切到某 space 时恢复它的选择，手动开关后记录。
+  // 侧栏状态按 space 记忆：收起（closed）/ 展开（open）/ 全屏（full，终端区 main 隐藏）。
   // panel 隐藏时这个 View 不渲染，但定时器仍在跑，所以 timer 和 render 都调用这里。
   syncPanel() {
     // overlay 里打开的副本不拥有布局里的侧栏。
@@ -533,16 +546,51 @@ export default class CodeEditor extends View {
     if (!target || !target.ancestors.includes("panel")) return;
     const node = findLayoutNode(tree, "panel");
     if (!node) return;
+    const main = findLayoutNode(tree, "main");
     const space = spaces().find((s) => s.active)?.id ?? null;
     const visible = node.hidden !== true;
-    const step = panelStep({ ...this.panel, mem: this.panelMem }, visible, space, Date.now());
+    const full = visible && main?.hidden === true;
+    const cur = !visible ? "closed" : full ? "full" : "open";
+    // 全屏时 panel 被改成 weight 1，展开宽度要单独记住，退出全屏/收起时靠它还原。
+    if (cur === "open") {
+      const px = Number(node.size?.px);
+      if (Number.isFinite(px) && px > 0) this.panelWidth = px;
+    }
+    const step = panelStep({ ...this.panel, mem: this.panelMem }, cur, space, Date.now());
     if (step.remember) {
-      this.panelMem[step.remember.space] = step.remember.open;
+      this.panelMem[step.remember.space] = step.remember.state;
       this.persistPanels();
     }
-    if (step.action === "show") run("layout.show", { id: "panel" });
-    else if (step.action === "hide") run("layout.hide", { id: "panel" });
+    if (step.action) this.applyPanelState(step.action, tree);
+    // 终端区与侧栏同时隐藏 = 工作区整片空白（全屏时点顶部「文件」按钮收起侧栏，
+    // 或上次异常退出留下的状态都会到这一步）。侧栏既然收起了，终端区就不该继续隐藏。
+    else if (!visible && main?.hidden === true) this.leaveMaximize(tree);
     this.panel = { space: step.space, seen: step.seen, pending: step.pending };
+  }
+
+  // 把侧栏切到某个 space 记住的状态：show=展开、hide=收起、full=全屏。
+  // 全屏是布局级动作（隐藏终端区 + panel weight 1），退出时先还原宽度，
+  // 否则之后再显示侧栏会用 weight 1 占满整行。
+  applyPanelState(action, tree = layout()) {
+    const panel = findLayoutNode(tree, "panel");
+    const main = findLayoutNode(tree, "main");
+    if (!panel || !main) return;
+    const visible = panel.hidden !== true;
+    if (action === "full") {
+      if (!visible) run("layout.show", { id: "panel" });
+      if (visible && main.hidden === true) return;
+      this.panelWidth = Number(panel.size?.px) || this.panelWidth || 520;
+      run("layout.hide", { id: "main" });
+      run("layout.resize", { id: "panel", weight: 1 });
+      return;
+    }
+    // 收起和展开都要求终端区可见：main 被隐藏（全屏，或侧栏收起后残留的空白状态）时先还原。
+    this.leaveMaximize(tree);
+    if (action === "hide") {
+      if (visible) run("layout.hide", { id: "panel" });
+    } else if (!visible) {
+      run("layout.show", { id: "panel" });
+    }
   }
 
   workspaceKey(space = this.space, on = this.on, root = this.root) {
@@ -563,8 +611,18 @@ export default class CodeEditor extends View {
       diskTexts: new Map(this.diskTexts),
       cursors: new Map(this.cursors),
       loaded: this.rootLoaded,
+      // 文件树的滚动偏移（px）：切回这个 space 时回到原来的位置。
+      scrollTop: this.treeScrollTop(),
       savedAt: Date.now(),
     };
+  }
+
+  // 文件树当前滚动偏移；读不到（还没布局）时算 0。
+  treeScrollTop() {
+    try {
+      const y = Number(this.treeScroll.offset?.()?.y);
+      return Number.isFinite(y) && y > 0 ? Math.round(y) : 0;
+    } catch { return 0; }
   }
 
   // 切走时把整棵工作区状态存进内存缓存，切回时立即还原（树、展开项、页签、草稿、已读文本）。
@@ -602,6 +660,7 @@ export default class CodeEditor extends View {
     this.limited = snap.limited;
     if (snap.error && !this.error) this.error = snap.error;
     this.rootLoaded = snap.loaded || this.entries.size > 0;
+    this.restoreScroll = snap.scrollTop ?? 0;
     return true;
   }
 
@@ -641,13 +700,15 @@ export default class CodeEditor extends View {
     // 行容器 id 带 epoch：每次换 workspace 递增，让 GPUI 整棵重建树而不是按位置配对。
     this.treeEpoch = (this.treeEpoch ?? 0) + 1;
     // 缓存命中时立即还原上一切走时的树/页签，随后 loadRoot 静默刷新。
+    this.restoreScroll = 0;
     this.restoreWorkspace(cx);
     this.persistState();
     if (this.root) this.loadRoot(cx);
-    // 树滚动位置属于实例而非工作区：不重置的话，从大目录切到小目录会停在
-    // 旧偏移处，看到一片空白（内容比偏移短）。换工作区时回到顶部。
+    // 树滚动位置随 workspace 快照保存：切回某个 space 时回到它原来的位置；没缓存的
+    // 目录从顶部开始。旧行为一律回到顶部，切 space 看起来像“刷新了一下”。
+    const top = this.restoreScroll ?? 0;
     cx.timer.after(60, (tcx) => {
-      try { this.treeScroll.scroll_to_item(0); } catch {}
+      try { this.treeScroll.scroll_to_item(rowAtOffset(top, visibleRows(this).length)); } catch {}
       tcx.notify();
     });
     cx.notify();
@@ -2047,10 +2108,7 @@ export default class CodeEditor extends View {
     const id = target.ancestors.find((item) => item === "panel") ?? target.ancestors[1] ?? target.block;
     if (id && (!tree || id !== tree.id)) {
       // 全屏（终端区 main 被隐藏）时先还原终端区，否则收起侧栏会让工作区整片空白。
-      if (this.maximized()) {
-        run("layout.resize", { id: "panel", px: this.panelWidth ?? 520 });
-        run("layout.show", { id: "main" });
-      }
+      this.leaveMaximize(tree);
       run("layout.hide", { id });
     }
     this.persistState();
@@ -2061,6 +2119,20 @@ export default class CodeEditor extends View {
     return findLayoutNode(layout(), "main")?.hidden === true;
   }
 
+  // 退出全屏编辑：还原终端区，并把编辑器宽度从 weight 1 改回它原来的 px。
+  // 只还原终端区、不改 size 的话，之后再次 layout.show panel 会用 weight 1 占满整行。
+  // tree 传调用方刚读到的布局，省一次 layout()；返回是否真的做了还原。
+  leaveMaximize(tree = layout()) {
+    if (findLayoutNode(tree, "main")?.hidden !== true) return false;
+    const panel = findLayoutNode(tree, "panel");
+    if (panel) {
+      const px = Number(this.panelWidth) || Number(panel.size?.px) || 520;
+      run("layout.resize", { id: "panel", px });
+    }
+    run("layout.show", { id: "main" });
+    return true;
+  }
+
   // 全屏 / 还原：隐藏终端区并把 panel 设成 weight 1 占满工作区；还原时恢复原 px。
   // 布局里 panel 的 max 须足够大（main-equalize 已放宽），否则 weight 会被 max 夹住。
   toggleMaximize(cx) {
@@ -2069,8 +2141,7 @@ export default class CodeEditor extends View {
     const panel = findLayoutNode(tree, "panel");
     if (!main || !panel) return;
     if (main.hidden === true) {
-      run("layout.resize", { id: "panel", px: this.panelWidth ?? 520 });
-      run("layout.show", { id: "main" });
+      this.leaveMaximize(tree);
     } else {
       this.panelWidth = Number(panel.size?.px) || 520;
       run("layout.hide", { id: "main" });
@@ -2339,6 +2410,8 @@ export default class CodeEditor extends View {
     }
     // space 切换会重渲染本 mod：在这里立即应用该 space 的侧栏选择，不用等 400ms 定时器。
     this.syncPanel();
+    // 工作区切换同理：置位后由 60ms 快拍立刻处理，树不再先停在旧 space 的内容上。
+    if ((spaces().find((s) => s.active)?.id ?? null) !== this.space) this.needRefresh = true;
     const t = theme();
     const body = h_flex().id("ce-body").flex_1().min_h(0).items_stretch()
       .on_mouse_down("left", (_event, cx) => cx.stop_propagation())
