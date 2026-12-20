@@ -430,3 +430,115 @@ export async function repoFiles(root, on = null) {
     return [];
   }
 }
+
+// —— 文件树右键操作：新建、重命名、删除、复制/移动 ——
+// 本机走 writeTextFile / fs 快路径，其余（含远端）经 PowerShell / sh。
+// 目标已存在统一返回 reason "exists"，其它失败带命令的 stderr。
+async function runShell(winScript, posixScript, posixArgs, on = null) {
+  if (on) {
+    return (await remoteShell(on)) === "windows"
+      ? run("powershell", ["-NoProfile", "-Command", winScript], { timeout: EXEC_TIMEOUT, on })
+      : run("sh", ["-c", posixScript, ...posixArgs], { timeout: EXEC_TIMEOUT, on });
+  }
+  return nativeWindows()
+    ? run("powershell", ["-NoProfile", "-Command", winScript], { timeout: EXEC_TIMEOUT })
+    : run("sh", ["-c", posixScript, ...posixArgs], { timeout: EXEC_TIMEOUT });
+}
+
+function opResult(result) {
+  if (result.code === 0) return { ok: true };
+  if (result.code === 3) return { ok: false, reason: "exists", message: "同名目标已存在" };
+  return { ok: false, reason: "error", message: (result.stderr || "").trim() || "操作失败" };
+}
+
+/** Create one empty text file. Refuses an existing name. */
+export async function createTextFile(root, rel, on = null) {
+  const abs = absPath(root, rel);
+  if (!abs) return { ok: false, reason: "error", message: "No file" };
+  try {
+    if (!on) {
+      let exists = false;
+      try { exists = (await readTextFile(abs)) !== null; } catch {}
+      if (exists) return { ok: false, reason: "exists", message: "同名目标已存在" };
+      try {
+        await writeTextFile(abs, "", null);
+        return { ok: true };
+      } catch (error) {
+        return { ok: false, reason: "error", message: errorMessage(error) };
+      }
+    }
+    const p = toNative(abs);
+    const win = `$p='${psQuote(p)}'; if (Test-Path -LiteralPath $p) { exit 3 }; [IO.File]::WriteAllText($p, '')`;
+    const posix = 'p="$1"; [ -e "$p" ] && exit 3; : > "$p"';
+    return opResult(await runShell(win, posix, [p], on));
+  } catch (error) {
+    return { ok: false, reason: "error", message: errorMessage(error) };
+  }
+}
+
+/** Create one folder (parents must already exist). Refuses an existing name. */
+export async function createFolder(root, rel, on = null) {
+  const abs = absPath(root, rel);
+  if (!abs) return { ok: false, reason: "error", message: "No folder" };
+  try {
+    if (!on && granted(abs)) {
+      if (await fs.exists(abs)) return { ok: false, reason: "exists", message: "同名目标已存在" };
+      await fs.mkdir(abs);
+      return { ok: true };
+    }
+    const p = toNative(abs);
+    const win = `$p='${psQuote(p)}'; if (Test-Path -LiteralPath $p) { exit 3 }; [IO.Directory]::CreateDirectory($p) | Out-Null`;
+    const posix = 'p="$1"; [ -e "$p" ] && exit 3; mkdir -p "$p"';
+    return opResult(await runShell(win, posix, [p], on));
+  } catch (error) {
+    return { ok: false, reason: "error", message: errorMessage(error) };
+  }
+}
+
+/** Rename/move one file or folder. Refuses an existing destination, except a
+ *  case-only rename of the same path (NTFS keeps the content). */
+export async function renamePath(root, fromRel, toRel, on = null) {
+  const from = absPath(root, fromRel);
+  const to = absPath(root, toRel);
+  if (!from || !to) return { ok: false, reason: "error", message: "No path" };
+  try {
+    const src = toNative(from), dst = toNative(to);
+    const win = `$s='${psQuote(src)}'; $d='${psQuote(dst)}'; if (((Test-Path -LiteralPath $d) -and ($d -ine $s))) { exit 3 }; Move-Item -LiteralPath $s -Destination $d -ErrorAction Stop`;
+    const posix = 's="$1"; d="$2"; [ "$s" != "$d" ] && [ -e "$d" ] && exit 3; mv "$s" "$d"';
+    return opResult(await runShell(win, posix, [src, dst], on));
+  } catch (error) {
+    return { ok: false, reason: "error", message: errorMessage(error) };
+  }
+}
+
+/** Delete one file or folder (folders recursively). */
+export async function deletePath(root, rel, on = null) {
+  const abs = absPath(root, rel);
+  if (!abs) return { ok: false, reason: "error", message: "No path" };
+  try {
+    const p = toNative(abs);
+    const win = `Remove-Item -LiteralPath '${psQuote(p)}' -Recurse -Force -ErrorAction Stop`;
+    const posix = 'rm -rf "$1"';
+    return opResult(await runShell(win, posix, [p], on));
+  } catch (error) {
+    return { ok: false, reason: "error", message: errorMessage(error) };
+  }
+}
+
+/** Copy (move=false) or move one file/folder to `dstAbs`. Refuses an existing
+ *  destination so a name clash never overwrites silently. */
+export async function transferPath(srcAbs, dstAbs, move, on = null) {
+  const src = toNative(srcAbs), dst = toNative(dstAbs);
+  if (!src || !dst) return { ok: false, reason: "error", message: "No path" };
+  try {
+    const win = move
+      ? `$s='${psQuote(src)}'; $d='${psQuote(dst)}'; if (Test-Path -LiteralPath $d) { exit 3 }; Move-Item -LiteralPath $s -Destination $d -ErrorAction Stop`
+      : `$s='${psQuote(src)}'; $d='${psQuote(dst)}'; if (Test-Path -LiteralPath $d) { exit 3 }; Copy-Item -LiteralPath $s -Destination $d -Recurse -Force -ErrorAction Stop`;
+    const posix = move
+      ? 's="$1"; d="$2"; [ -e "$d" ] && exit 3; mv "$s" "$d"'
+      : 's="$1"; d="$2"; [ -e "$d" ] && exit 3; cp -R "$s" "$d"';
+    return opResult(await runShell(win, posix, [src, dst], on));
+  } catch (error) {
+    return { ok: false, reason: "error", message: errorMessage(error) };
+  }
+}

@@ -41,7 +41,7 @@ for (let i = 0; i < argv.length; i += 1) {
 if (appHome.startsWith('~')) appHome = join(homedir(), appHome.slice(1));
 appHome = resolve(appHome);
 
-const MODS = ['appearance', 'code-editor', 'ce-tab-menu', 'pane-equalize', 'tabs-plus', 'win-toast'];
+const MODS = ['appearance', 'code-editor', 'ce-tab-menu', 'ce-tree-menu', 'pane-equalize', 'tabs-plus', 'win-toast'];
 const SKIP_NAMES = new Set(['gpui-kit.d.ts', 'jsconfig.json', 'VERIFY.md']);
 const SKIP_DIRS = new Set(['.temp', 'node_modules', '.git']);
 const SKIP_RE = /\.(bak|old)-\d+$|\.error$/;

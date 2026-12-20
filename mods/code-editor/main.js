@@ -8,7 +8,7 @@ import {
   setShared, settings, shared, spaces, theme, watchFolder, window,
 } from "herdr";
 import * as io from "./io.js";
-import { dropTarget, findIndexFrom, findMatches, fuzzyPositions, fuzzyScore, isMarkdown, lineOffset, matchRows, panelStateOf, panelStep, rowAtOffset, toNative, toPosix } from "./pure.js";
+import { cleanChildPath, dirsToRefresh, dropTarget, findIndexFrom, findMatches, fuzzyPositions, fuzzyScore, isMarkdown, lineOffset, matchRows, panelStateOf, panelStep, parentRel, rowAtOffset, sameEntries, toNative, toPosix, watchPathPosix } from "./pure.js";
 import { renderTree, rowIndex, visibleRows } from "./tree.js";
 import { renderTabs } from "./tabs.js";
 import { createEditor, renderEditor } from "./editorpane.js";
@@ -246,6 +246,17 @@ export default class CodeEditor extends View {
     // 本 mod 在定时器里取出执行（render 期间不能有副作用）。
     try { this.menuSeen = Number(shared("code-editor.menu")?.at) || 0; } catch { this.menuSeen = 0; }
     this.menuConfirm = null;
+    // 文件树右键菜单走同一条 shared 桥；fileClip 是树内的剪切/复制剪贴板。
+    try { this.treeMenuSeen = Number(shared("code-editor.treeMenu")?.at) || 0; } catch { this.treeMenuSeen = 0; }
+    try {
+      const clip = shared("code-editor.fileClip");
+      this.fileClip = clip && typeof clip === "object" && typeof clip.path === "string" ? clip : null;
+    } catch { this.fileClip = null; }
+    // 最近一次点选/右键的树行（键盘操作与菜单都以它为目标）以及菜单操作后的标记刷新节流。
+    this.treeSelected = null;
+    this.marksAt = 0;
+    // 快速打开的目录范围（树菜单的「在此文件夹中搜索文件…」）。
+    this.quickScope = null;
     this.reveal = null;
     // 侧栏状态按 space 记忆：panelMem 存每个 space 的 closed / open / full，
     // panel 是上次看到的布局状态（space、观察值、待落地的还原）。
@@ -310,8 +321,8 @@ export default class CodeEditor extends View {
       this.needRefresh = false;
       this.refreshIfDue(cx);
     });
-    // 页签右键菜单的动作要立刻生效，用更短的轮询间隔。
-    cx.timer.every(120, (cx) => this.pollMenu(cx));
+    // 页签/文件树右键菜单的动作要立刻生效，用更短的轮询间隔。
+    cx.timer.every(120, (cx) => { this.pollMenu(cx); this.pollTreeMenu(cx); });
     cx.timer.every(10000, (cx) => { this.pollOpenFiles(cx); });
     cx.timer.after(150, () => {
       if (this.editor) this.editor.focus();
@@ -760,8 +771,11 @@ export default class CodeEditor extends View {
         const git = await io.gitMarks(root, this.on);
         if (this.loadGen !== gen || this.root !== root) return;
         this.marks = git.marks || {};
+        this.marksAt = Date.now();
         scx.notify();
         this.startWatch(scx);
+        // 根目录刚重列过；切工作区/重载时，展开的子文件夹与打开的文件也要对上磁盘现状。
+        this.refreshRestored(scx);
       });
     });
   }
@@ -1368,6 +1382,295 @@ export default class CodeEditor extends View {
     }
   }
 
+  // 右键文件树：弹出 ce-tree-menu。复制路径、资源管理器由菜单直接做；新建/重命名/
+  // 删除/粘贴/终端/预览/搜索经 shared("code-editor.treeMenu") 桥回本 mod 执行。
+  openTreeMenu(path, entry, _event, cx) {
+    if (!this.root) return;
+    const abs = this.absOf(path);
+    const rel = this.relInside(abs);
+    if (rel === null) return;
+    // 空白处右键 = 工作区根（path 为空串）：只给新建/粘贴等安全动作。
+    const isRoot = rel === "";
+    this.treeSelected = path || null;
+    this.focusArea = "tree";
+    try { this.handle.focus(); } catch {}
+    const tab = this.findTab(path)?.g.tabs.find((item) => item.path === path) ?? null;
+    const clip = this.fileClip;
+    const canPaste = Boolean(clip) && (clip.on ?? null) === (this.on ?? null);
+    const openHit = this.findTab(path);
+    const canSplit = openHit ? openHit.g.tabs.length > 1 : this.activeGroupObj().tabs.length > 0;
+    const markdown = !entry.dir && isMarkdown(path);
+    const preview = markdown && tab?.mode === "preview";
+    // 根菜单：新建文件/文件夹、搜索、资源管理器、终端、粘贴、复制路径（8 行，远端少一行）；
+    // 普通节点：文件夹 12 行 / md 11 行 / 其它文件 10 行，远端少一行。
+    const rows = isRoot
+      ? (this.on != null ? 7 : 8)
+      : (entry.dir ? 12 : markdown ? 11 : 10) - (this.on != null ? 1 : 0);
+    const seps = isRoot ? 4 : entry.dir ? 5 : 4;
+    try {
+      openOverlay({
+        mod: "ce-tree-menu",
+        kind: "popup",
+        width: 274,
+        // popup 默认高度只有 260px：按行数与分隔线算足内容高度，避免末项被裁掉。
+        height: rows * 30 + seps * 9 + 22,
+        props: {
+          mode: "menu",
+          path: abs,
+          rel,
+          isRoot,
+          name: entry.name,
+          dir: Boolean(entry.dir),
+          markdown,
+          preview,
+          remote: this.on != null,
+          canPaste,
+          canSplit,
+        },
+      });
+    } catch {}
+    cx.notify();
+  }
+
+  pollTreeMenu(cx) {
+    let req;
+    try { req = shared("code-editor.treeMenu"); } catch { return; }
+    if (!req || typeof req !== "object" || !req.at) return;
+    const at = Number(req.at);
+    if (!Number.isFinite(at) || at <= this.treeMenuSeen) return;
+    this.treeMenuSeen = at;
+    if (!this.root) return;
+    const abs = toPosix(String(req.path ?? ""));
+    const rel = this.relInside(abs);
+    if (rel === null) return; // 树已经切走：旧菜单的动作作废
+    const dir = Boolean(req.dir);
+    const value = typeof req.value === "string" ? req.value : "";
+    const action = String(req.action ?? "");
+    // 根菜单只开放安全动作：不允许对工作区根剪切/复制/重命名/删除。
+    if (rel === "" && !["createFile", "createFolder", "search", "paste", "terminal"].includes(action)) return;
+    switch (action) {
+      case "createFile": cx.spawn(async (scx) => { await this.createNodeAt(rel, dir, value, "file", scx); }); break;
+      case "createFolder": cx.spawn(async (scx) => { await this.createNodeAt(rel, dir, value, "folder", scx); }); break;
+      case "rename": cx.spawn(async (scx) => { await this.renameNodeAt(rel, value, scx); }); break;
+      case "delete": cx.spawn(async (scx) => { await this.deleteNodeAt(rel, scx); }); break;
+      case "cut": this.setFileClip({ op: "cut", path: abs, rel, dir, on: this.on ?? null, at: Date.now() }, cx); break;
+      case "copy": this.setFileClip({ op: "copy", path: abs, rel, dir, on: this.on ?? null, at: Date.now() }, cx); break;
+      case "paste": cx.spawn(async (scx) => { await this.pasteInto(rel, dir, scx); }); break;
+      case "terminal": {
+        // herdr 的 run() 才是执行 app 命令（tab.new）的通道；hc 只跑程序。
+        const target = dir ? abs : this.absOf(parentRel(rel));
+        try { run("tab.new", { folder: toNative(target) }); }
+        catch (error) {
+          notify({ title: "无法在集成终端中打开", body: String(error?.message ?? error), level: "error" });
+        }
+        break;
+      }
+      case "search": this.openQuick(cx, rel || null); break;
+      case "preview": cx.spawn(async (scx) => { await this.togglePreview(rel, scx); }); break;
+      case "openSide": cx.spawn(async (scx) => { await this.openAside(rel, scx); }); break;
+    }
+  }
+
+  // 右键菜单「新建」：rel 是右键的节点（文件夹，或文件的父文件夹），name 允许带子路径。
+  async createNodeAt(rel, isDir, name, kind, cx) {
+    const clean = cleanChildPath(name);
+    if (!clean) {
+      notify({ title: "名称无效", body: "不能为空，也不能包含 / \\ : * ? \" < > |", level: "error" });
+      return;
+    }
+    const targetDir = isDir ? rel : parentRel(rel);
+    const target = targetDir ? `${targetDir}/${clean}` : clean;
+    const res = kind === "file"
+      ? await io.createTextFile(this.root, target, this.on)
+      : await io.createFolder(this.root, target, this.on);
+    if (!res.ok) {
+      notify({
+        title: kind === "file" ? "新建文件失败" : "新建文件夹失败",
+        body: res.reason === "exists" ? "同名目标已存在" : String(res.message ?? ""),
+        level: "error",
+      });
+      return;
+    }
+    await this.refreshDirs([targetDir], cx);
+    await this.refreshMarks(cx, true);
+    await this.revealPath(target, cx);
+    if (kind === "file") await this.openFile(target, null, null, cx);
+    cx.notify();
+  }
+
+  async renameNodeAt(rel, name, cx) {
+    const clean = cleanChildPath(name);
+    if (!clean || clean.includes("/")) {
+      notify({ title: "名称无效", body: "只支持同一文件夹内改名，不能包含 / 或非法字符", level: "error" });
+      return;
+    }
+    const parent = parentRel(rel);
+    const target = parent ? `${parent}/${clean}` : clean;
+    if (target === rel) return;
+    const res = await io.renamePath(this.root, rel, target, this.on);
+    if (!res.ok) {
+      notify({
+        title: "重命名失败",
+        body: res.reason === "exists" ? "同名目标已存在" : String(res.message ?? ""),
+        level: "error",
+      });
+      return;
+    }
+    this.rekeyPath(rel, target);
+    await this.refreshDirs([parent], cx);
+    await this.refreshMarks(cx, true);
+    this.persistState();
+    cx.notify();
+  }
+
+  async deleteNodeAt(rel, cx) {
+    const parent = parentRel(rel);
+    const res = await io.deletePath(this.root, rel, this.on);
+    if (!res.ok) {
+      notify({ title: "删除失败", body: String(res.message ?? ""), level: "error" });
+      return;
+    }
+    // 删除成功后再关页签：失败时（被占用等）保留打开的页签与草稿。
+    this.closeTabsUnder(rel, cx);
+    for (const key of [...this.dirty]) {
+      if (key === rel || key.startsWith(`${rel}/`)) this.forgetFile(key);
+    }
+    for (const key of [...Object.keys(this.drafts)]) {
+      if (key === rel || key.startsWith(`${rel}/`)) delete this.drafts[key];
+    }
+    this.folders = new Set([...this.folders].filter((folder) => folder !== rel && !folder.startsWith(`${rel}/`)));
+    for (const key of [...this.entries.keys()]) {
+      if (key === rel || key.startsWith(`${rel}/`)) this.entries.delete(key);
+    }
+    if (this.treeSelected && (this.treeSelected === rel || this.treeSelected.startsWith(`${rel}/`))) this.treeSelected = null;
+    await this.refreshDirs([parent], cx);
+    await this.refreshMarks(cx, true);
+    this.persistState();
+    cx.notify();
+  }
+
+  // 关闭路径（或该文件夹下所有文件）的页签。删除/移动前调用；草稿一并丢弃。
+  closeTabsUnder(rel, cx) {
+    const match = (path) => path === rel || path.startsWith(`${rel}/`);
+    for (const g of this.groups) {
+      if (!g.tabs.some((tab) => match(tab.path))) continue;
+      if (g.editorRel && match(g.editorRel)) this.releaseGroupEditor(g);
+      const kept = [];
+      let active = -1;
+      g.tabs.forEach((tab, i) => {
+        if (match(tab.path)) return;
+        if (i === g.active) active = kept.length;
+        kept.push(tab);
+      });
+      g.tabs = kept;
+      g.active = kept.length ? (active >= 0 ? active : clamp(g.active, 0, kept.length - 1)) : -1;
+    }
+    this.pruneGroups(cx);
+    for (const g of this.groups) {
+      if (g.tabs.length && g.active >= 0 && !g.editor) this.activateInGroup(g, g.active, cx);
+    }
+    this.persistState();
+  }
+
+  // 重命名/移动后，把页签与所有按路径索引的状态一起换到新路径。
+  rekeyPath(from, to) {
+    const mapKey = (key) => key === from || key.startsWith(`${from}/`) ? `${to}${key.slice(from.length)}` : key;
+    for (const g of this.groups) {
+      for (const tab of g.tabs) tab.path = mapKey(tab.path);
+      if (g.editorRel) g.editorRel = mapKey(g.editorRel);
+    }
+    this.folders = new Set([...this.folders].map(mapKey));
+    const entries = new Map();
+    for (const [key, value] of this.entries) entries.set(mapKey(key), value);
+    this.entries = entries;
+    for (const map of [this.expected, this.diskTexts, this.cursors]) {
+      const next = new Map();
+      for (const [key, value] of map) next.set(mapKey(key), value);
+      map.clear();
+      for (const [key, value] of next) map.set(key, value);
+    }
+    for (const set of [this.dirty, this.conflicts, this.truncated]) {
+      const next = [...set].map(mapKey);
+      set.clear();
+      for (const key of next) set.add(key);
+    }
+    const drafts = {};
+    for (const [key, value] of Object.entries(this.drafts)) drafts[mapKey(key)] = value;
+    this.drafts = drafts;
+    this.treeSelected = this.treeSelected ? mapKey(this.treeSelected) : null;
+    if (this.find?.autoPreview?.path) this.find.autoPreview.path = mapKey(this.find.autoPreview.path);
+    if (this.reveal?.path) this.reveal.path = mapKey(this.reveal.path);
+  }
+
+  setFileClip(clip, cx) {
+    this.fileClip = clip;
+    try { setShared("code-editor.fileClip", clip); } catch {}
+    if (cx) cx.notify();
+  }
+
+  // 粘贴：文件夹节点粘到其内部，文件节点粘到所在文件夹。剪切=移动，复制=复制。
+  async pasteInto(rel, isDir, cx) {
+    const clip = this.fileClip;
+    if (!clip) return;
+    if ((clip.on ?? null) !== (this.on ?? null)) {
+      notify({ title: "无法粘贴", body: "剪贴板来自另一台机器", level: "error" });
+      return;
+    }
+    const targetDirAbs = isDir ? this.absOf(rel) : this.absOf(parentRel(rel));
+    const name = baseName(clip.path);
+    const dst = `${targetDirAbs.replace(/\/+$/, "")}/${name}`;
+    if (dst.toLowerCase() === String(clip.path).toLowerCase()) return;
+    const move = clip.op === "cut";
+    const res = await io.transferPath(clip.path, dst, move, this.on);
+    if (!res.ok) {
+      notify({
+        title: move ? "移动失败" : "复制失败",
+        body: res.reason === "exists" ? "目标文件夹里已有同名项目" : String(res.message ?? ""),
+        level: "error",
+      });
+      return;
+    }
+    if (move) {
+      const oldRel = this.relInside(clip.path);
+      const newRel = this.relInside(dst);
+      if (oldRel !== null && newRel !== null) this.rekeyPath(oldRel, newRel);
+      this.setFileClip(null, cx);
+    }
+    const dirs = [];
+    const targetRel = this.relInside(targetDirAbs);
+    if (targetRel !== null) dirs.push(targetRel);
+    const srcParentAbs = toPosix(clip.path).replace(/\/+$/, "").replace(/\/[^/]*$/, "");
+    const sourceRel = this.relInside(srcParentAbs);
+    if (sourceRel !== null) dirs.push(sourceRel);
+    await this.refreshDirs(dirs, cx);
+    await this.refreshMarks(cx, true);
+    cx.notify();
+  }
+
+  // 树菜单「打开预览 / 返回源码」：没打开就先打开再切模式。
+  async togglePreview(rel, cx) {
+    if (!isMarkdown(rel)) return;
+    const hit = this.findTab(rel);
+    if (hit) {
+      const next = hit.g.tabs[hit.index]?.mode === "preview" ? "source" : "preview";
+      this.setActiveGroup(hit.g.id, cx);
+      this.setModeInGroup(hit.g, hit.index, next, cx);
+      return;
+    }
+    await this.openFile(rel, null, null, cx);
+    const fresh = this.findTab(rel);
+    if (fresh) this.setModeInGroup(fresh.g, fresh.index, "preview", cx);
+  }
+
+  // 树菜单「在侧边打开」：打开后把该页签拆到右侧新分栏（只有一个页签时拆不出来，菜单里置灰）。
+  async openAside(rel, cx) {
+    await this.openFile(rel, null, null, cx);
+    const hit = this.findTab(rel);
+    if (!hit || hit.g.tabs.length <= 1) return;
+    this.setActiveGroup(hit.g.id, cx);
+    this.splitTabRight(hit.g, hit.index, cx);
+  }
+
   // —— 分栏操作：向右拆分 / 跨分栏移动 / 同分栏重排 ——
   splitTabRight(g, index, cx) {
     const tab = g.tabs[index];
@@ -1598,12 +1901,17 @@ export default class CodeEditor extends View {
           if (!paths || !paths.length) continue;
           await cx.sleep(250);
           if (this.watch !== watch) return;
-          const changed = paths.map((p) => toPosix(p).toLowerCase());
+          // Windows 的 watch 路径带 \\?\ 长路径前缀，先归一化再比较（否则永远对不上）。
+          const changed = paths.map((p) => watchPathPosix(p).toLowerCase());
           const rootLower = watch.root.toLowerCase();
           for (const rel of this.allTabs().map((t) => t.path)) {
             const abs = this.absOf(rel).toLowerCase();
             if (changed.includes(abs) || changed.includes(rootLower)) await this.checkExternal(rel, cx);
           }
+          // 目录列表：新增/删除/重命名立刻反映到树里（只重列已加载的目录，
+          // 目录里只有内容变化时 sameEntries 会跳过，不闪树也不丢滚动位置）。
+          const dirs = dirsToRefresh(paths, watch.root, [...this.entries.keys()]);
+          if (dirs.length) await this.refreshDirs(dirs, cx);
           cx.notify();
         }
       } catch {
@@ -1616,7 +1924,10 @@ export default class CodeEditor extends View {
   }
 
   async checkExternal(rel, cx) {
+    const root = this.root;
     const read = await io.readText(this.rootFor(rel), rel, this.on);
+    // 读盘期间切了工作区：结果属于旧空间，丢弃。
+    if (this.root !== root) return;
     if (read.error) return;
     const expected = this.expected.get(rel);
     if (expected === undefined) {
@@ -1658,11 +1969,109 @@ export default class CodeEditor extends View {
     const refocused = activeWindow && this.windowActive === false;
     this.windowActive = activeWindow;
     if (!activeWindow) return;
-    if (!this.root || this.on != null) return;
-    if (this.watch && this.watchRoot === this.root && !refocused) return;
+    if (!this.root) return;
+    // 窗口重新回到前台：后台期间 watch 事件可能漏掉（或根本没有 watch），整体校正一次。
+    if (refocused) { this.refreshRestored(cx); return; }
+    if (this.on != null) return;
+    if (this.watch && this.watchRoot === this.root) return;
     const tabs = this.allTabs();
     if (!tabs.length) return;
     for (const tab of tabs.slice()) await this.checkExternal(tab.path, cx);
+  }
+
+  // 重新列举一组已加载目录；内容真的变了才更新并重绘（保存只改内容时不闪树）。
+  async refreshDirs(dirs, cx) {
+    if (!this.root) return;
+    const root = this.root;
+    const list = [...new Set((dirs ?? []).filter((dir) => typeof dir === "string"))];
+    // 一批事件最多补 24 个目录；剩下的留给后续事件。
+    let changed = false;
+    for (const dir of list.slice(0, 24)) {
+      if (this.root !== root) return;
+      const listed = await io.listDir(root, dir, this.on);
+      if (this.root !== root) return;
+      if (listed.error) {
+        if (!dir && listed.error !== this.error) { this.error = listed.error; changed = true; }
+        continue;
+      }
+      const prev = this.entries.get(dir);
+      if (prev === undefined || !sameEntries(prev, listed.entries)) {
+        this.entries.set(dir, listed.entries);
+        changed = true;
+      }
+      if (!dir) {
+        this.limited = listed.truncated;
+        if (this.error) { this.error = null; changed = true; }
+      }
+    }
+    if (changed) {
+      this.pruneLoaded();
+      await this.refreshMarks(cx);
+      cx.notify();
+    }
+  }
+
+  // 清掉父目录里已经不存在的展开项，避免删除文件夹后留下看不见的缓存。
+  pruneLoaded() {
+    if (!this.entries.has("")) return;
+    const reachable = new Set();
+    const walk = (prefix) => {
+      for (const entry of this.entries.get(prefix) ?? []) {
+        if (!entry.dir) continue;
+        const path = prefix ? `${prefix}/${entry.name}` : entry.name;
+        reachable.add(path);
+        if (this.folders.has(path)) walk(path);
+      }
+    };
+    walk("");
+    for (const folder of [...this.folders]) {
+      if (reachable.has(folder)) continue;
+      this.folders.delete(folder);
+      this.entries.delete(folder);
+    }
+    for (const key of [...this.entries.keys()]) {
+      if (key && !this.folders.has(key)) this.entries.delete(key);
+    }
+  }
+
+  // git 标记跟着目录刷新走：至多 3 秒一次；文件操作后强制刷新。
+  async refreshMarks(cx, force = false) {
+    if (!this.root) return;
+    const now = Date.now();
+    if (!force && now - (this.marksAt || 0) < 3000) return;
+    const root = this.root;
+    this.marksAt = now;
+    const git = await io.gitMarks(root, this.on);
+    if (this.root !== root) return;
+    this.marks = git.marks || {};
+    if (cx) cx.notify();
+  }
+
+  // 切换工作区/窗口重新聚焦后：把恢复出的展开目录与打开的文件校正到磁盘现状。
+  // 根目录由 loadRoot 自己重列，这里只补子目录与文件内容。
+  refreshRestored(cx) {
+    if (!this.root) return;
+    const root = this.root;
+    const dirs = [...this.folders].slice(0, 24);
+    cx.spawn(async (scx) => {
+      if (dirs.length) await this.refreshDirs(dirs, scx);
+      for (const tab of this.allTabs().slice()) {
+        if (!this.root || this.root !== root) return;
+        await this.checkExternal(tab.path, scx);
+      }
+      scx.notify();
+    });
+  }
+
+  // 绝对路径在当前 root 内的相对形式；不在 root 内返回 null（root 本身为 ""）。
+  relInside(abs) {
+    if (!this.root) return null;
+    const root = toPosix(this.root).replace(/\/+$/, "");
+    const a = toPosix(abs);
+    const rl = root.toLowerCase(), al = a.toLowerCase();
+    if (al === rl) return "";
+    if (al.startsWith(`${rl}/`)) return a.slice(root.length + 1);
+    return null;
   }
 
   pollRequest(cx) {
@@ -1755,13 +2164,15 @@ export default class CodeEditor extends View {
     });
   }
 
-  openQuick(cx) {
+  // scope：只搜某个子目录（文件树菜单的「在此文件夹中搜索文件…」），null = 整个工作区。
+  openQuick(cx, scope = null) {
     if (!this.root) {
       this.status = { kind: "error", message: "未定位到文件夹" };
       cx.notify();
       return;
     }
     if (this.find?.open) this.closeFind(cx, false);
+    this.quickScope = scope ? toPosix(scope).replace(/\/+$/, "") : null;
     if (!this.quickInput) {
       this.quickInput = InputState.new({ placeholder: "搜索文件…" });
       this.quickInput.on("change", (_event, cx) => {
@@ -1794,7 +2205,9 @@ export default class CodeEditor extends View {
 
   updateQuick(cx) {
     const query = this.quickQuery.trim();
-    const files = this.quickFiles || [];
+    const all = this.quickFiles || [];
+    const scope = this.quickScope;
+    const files = scope ? all.filter((path) => path === scope || path.startsWith(`${scope}/`)) : all;
     const scored = files
       .map((path) => ({ path, score: query ? fuzzyScore(query, path) : 1 }))
       .filter((item) => item.score > 0);
@@ -2534,7 +2947,8 @@ export default class CodeEditor extends View {
         .child(renderTree({
           root: null, entries: new Map(), folders: new Set(), marks: {}, activePath: null,
           loading: false, limited: false, error: null, scrollHandle: this.treeScroll,
-          onToggleFolder() {}, onOpenFile() {},
+          selectedPath: null,
+          onToggleFolder() {}, onOpenFile() {}, onContextMenu() {},
         }));
     }
     // space 切换会重渲染本 mod：在这里立即应用该 space 的侧栏选择，不用等 400ms 定时器。
@@ -2564,8 +2978,13 @@ export default class CodeEditor extends View {
           limited: this.limited,
           error: this.error,
           // 回调拿到的是事件 cx（render 捕获的 cx 渲染后失效）。
-          onToggleFolder: (path, ecx) => this.toggleFolder(path, ecx),
-          onOpenFile: (path, ecx) => { ecx.spawn(async (scx) => { await this.openFile(path, null, null, scx); }); },
+          selectedPath: this.treeSelected,
+          onToggleFolder: (path, ecx) => { this.treeSelected = path; this.toggleFolder(path, ecx); },
+          onOpenFile: (path, ecx) => {
+            this.treeSelected = path;
+            ecx.spawn(async (scx) => { await this.openFile(path, null, null, scx); });
+          },
+          onContextMenu: (path, entry, event, ecx) => this.openTreeMenu(path, entry, event, ecx),
         })))
       .child(div().id("ce-divider").w(4).flex_none().h_full().cursor_col_resize().bg(t.border)
         .hover((s) => s.bg(t.accent))

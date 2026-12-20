@@ -8,6 +8,7 @@
     mods/code-editor/     侧栏本体（文件树 + 多页签编辑器 + 终端链接跳转）
       mod.json main.js io.js pure.js tree.js tabs.js editorpane.js mdpreview.js link.js tests/pure.test.mjs
     mods/ce-tab-menu/     页签右键菜单（code-editor 以 popup 打开，必需）
+    mods/ce-tree-menu/    文件树右键菜单（code-editor 以 popup/dialog 打开，必需）
       mod.json main.js
     mods/tabs-plus/       克隆自内置 tabs，在 + 右边加了「文件」按钮（侧栏开关），并隐藏自带的 Files/Changes
       mod.json main.js win-*.svg
@@ -20,7 +21,7 @@ gpui-kit.d.ts、jsconfig.json 由 Herdr 启动时自动生成，未打包。
 
 ## 安装
 
-1. 把 mods/code-editor、mods/ce-tab-menu、mods/tabs-plus 复制到 ~/.config/herdr-app/mods/。
+1. 把 mods/code-editor、mods/ce-tab-menu、mods/ce-tree-menu、mods/tabs-plus 复制到 ~/.config/herdr-app/mods/。
    （可选）mods/win-toast 一起复制，并在布局根节点加 `"toast": "win-toast"`。
 2. 布局：在 work-body（row）里加 panel 列，直接放 code-editor block
    （props.bare: true，size.px 520 / min 280 / max 100000——max 要足够大，
@@ -33,6 +34,7 @@ gpui-kit.d.ts、jsconfig.json 由 Herdr 启动时自动生成，未打包。
 
     herdr-app check ~/.config/herdr-app/mods/code-editor
     herdr-app check ~/.config/herdr-app/mods/ce-tab-menu
+    herdr-app check ~/.config/herdr-app/mods/ce-tree-menu
     herdr-app check ~/.config/herdr-app/mods/tabs-plus
     herdr-app status        # errors 应为空
     herdr-app do layout.show --id panel
@@ -48,11 +50,13 @@ gpui-kit.d.ts、jsconfig.json 由 Herdr 启动时自动生成，未打包。
 | 语法高亮 | 按 gpui-base 的全部语义键给色（关键字/字符串/数字/布尔/常量/函数/类型/变量/运算符/标点/转义，Markdown 标题/粗体/强调/代码/引用/列表/链接），颜色取自当前主题的亮色 ANSI 调色板 |
 | 保存 | Ctrl+S；或文件标题栏在未保存时出现的「保存」按钮（磁盘有变化时进冲突条） |
 | 刷新 | 顶部第二行的刷新图标：有页签时从磁盘重载当前文件，无页签时刷新文件树 |
+| 实时刷新 | 工作区在后台 watch：新增/删除/重命名文件、外部修改已打开文件都会在约 1 秒内自动反映到文件树与编辑器（有未保存草稿时不覆盖，改为冲突提示），git 标记随之更新；切回某个 space 或窗口重新聚焦时再整体校正一次（展开的子目录 + 打开的文件） |
 | 全屏 / 还原 | 标题栏左侧第二个图标：全屏时隐藏终端区、编辑器占满工作区；再点还原原宽度。全屏状态按 space 记忆，切走再切回会恢复 |
 | 多文件分栏（拆分） | 右键页签 →「向右拆分」；或拖拽页签：拖到某分栏编辑区的左/右半边，松手就在那一侧拆出新分栏；拖到其他分栏的页签条则移动/重排页签。拖拽中跟随指针显示页签预览，编辑区按左/右半显示高亮落点，页签条显示插入竖线。分栏等宽排布，空分栏自动收掉，分栏布局随会话保存 |
 | 侧栏开关 | Alt+E；或右上角「文件」按钮（`+` 右边，展开时高亮）；或标题栏最右的收起图标；或命令面板。收起 / 展开 / 全屏三种状态都按 space 记忆：切换 space 时恢复该 space 上次的状态 |
 | 终端跳转 | 终端文本里 Ctrl+点击 path:line[:col] |
 | 页签右键菜单 | 在页签上右键：关闭 / 关闭其他 / 关闭右侧 / 关闭已保存 / 全部关闭 / 复制路径 / 复制相对路径 /（md）打开预览或返回源码 / 在文件资源管理器中显示 / 在文件树中定位 |
+| 文件树右键菜单 | 在文件或文件夹上右键（VS Code 风格；在空白处右键是工作区根菜单：新建/搜索/终端/粘贴/复制路径）：新建文件… / 新建文件夹… / 在文件资源管理器中显示 / 在集成终端中打开 / 在此文件夹中搜索文件…（快速打开限定该目录）/ 剪切 / 复制 / 粘贴 / 复制路径 / 复制相对路径 / 重命名… / 删除。文件另有「在侧边打开」，Markdown 另有「打开预览 / 返回源码」。新建、重命名用输入框（可输入 `src/a.txt` 子路径），删除带确认框；剪切=移动、复制=复制，贴到同名目标时拒绝覆盖。远端 space 隐藏「在资源管理器中显示」 |
 | Markdown 阅读 | .md/.markdown/.mdx 默认按窗口宽度自动换行；文件标题栏切「源码 / 预览」 |
 | 在树中定位 | 页签右键 →「在文件树中定位」：展开上级文件夹、滚动到该行并短暂高亮 |
 
@@ -66,12 +70,12 @@ gpui-kit.d.ts、jsconfig.json 由 Herdr 启动时自动生成，未打包。
 - Ctrl+F / Ctrl+H / Ctrl+P 的绑定里各有一条纯 `Input` 上下文，用来接住编辑器正文的按键（`EditorState` 不暴露更具体的上下文）。它会让 Herdr 里其他输入框的 Emacs 风格 Ctrl+F（光标右移）/ Ctrl+H（退格）/ Ctrl+P（上移）失效；本 mod 的按钮和输入框不受影响，终端不受影响（终端按键走 `keys.json` 的 `terminal` 段）。
 - 查找时 Markdown 源码会自动切到预览以获得全部匹配高亮；普通代码文件没有范围高亮 API（`EditorState` 只暴露选区），用「匹配列表 + 跳转滚动」替代，且源码正文的当前匹配选区在查找框有焦点时不可见（失焦清选区）。
 - 预览没有可编程的滚动接口（`TextView` 不带 ScrollHandle），Markdown 自动预览后跳转匹配不会自动滚过去，需要手动滚动；源码模式的普通文件会滚动到匹配。
-- 远端 space 支持浏览、编辑和保存：列目录与 git 标记走 `hc exec --on` 在远程计算，读文件走 Herdr 的远程通道；保存时把文本 base64 分块写入远程临时文件、成功后原子替换原文件（Herdr 没有远程写 API，`writeTextFile` 仅本机）。远程保存上限 128 KB，文件越大越慢——每 12 KB 一次远程往返，约几十毫秒到数秒。远程目录不自动 watch，刷新靠工具栏的「刷新」按钮。远端文件要求机器上有 `hc`。
+- 远端 space 支持浏览、编辑和保存：列目录与 git 标记走 `hc exec --on` 在远程计算，读文件走 Herdr 的远程通道；保存时把文本 base64 分块写入远程临时文件、成功后原子替换原文件（Herdr 没有远程写 API，`writeTextFile` 仅本机）。远程保存上限 128 KB，文件越大越慢——每 12 KB 一次远程往返，约几十毫秒到数秒。远程目录不自动 watch：切换 space / 窗口重新聚焦时会校正一次，也可用工具栏的「刷新」按钮。远端文件要求机器上有 `hc`。
 - 语法高亮由 Herdr 内置的 syntect 语法与语义键决定；JSON 的键与字符串值共用 `string` 色，无法像 VS Code 那样单独给属性名着色（EditorState 只暴露固定语义键，不支持按范围自定义颜色）。Herdr 未内置语法的扩展名（ts/vue/svelte 等）在 `pure.js` 的 `LANG` 里映射到相近语法；Swift/Kotlin/Dart 回退到 js 着色，只能覆盖字符串/数字/注释等。
 - home 目录走 fs/promises 直读；其它盘走 hc exec（8 秒超时 + 展开看门狗）。
 - 文件 >1 MiB 不打开；草稿 >400KB 截断。
-- 每个 space 的工作区状态（文件树、展开项、滚动位置、页签、草稿、已读文本）缓存一份在内存里：切 space 时立即还原，不再重新列一遍目录。缓存随 mod 重载（改代码、升级）或重启清空，各 space 重启后第一次进入会重新列目录。
-- 页签右键菜单与「打开预览 / 在文件树中定位」依赖 mods/ce-tab-menu；缺它时右键无反应，其余功能照常。
+- 每个 space 的工作区状态（文件树、展开项、滚动位置、页签、草稿、已读文本）缓存一份在内存里：切 space 时立即还原，不再重新列一遍目录。切回时先用缓存立即显示，随后在后台重列根目录与已展开的子目录、核对打开的文件，所以离开期间的新增/改动会补上；缓存随 mod 重载（改代码、升级）或重启清空。
+- 页签右键菜单与「打开预览 / 在文件树中定位」依赖 mods/ce-tab-menu，文件树右键菜单依赖 mods/ce-tree-menu；缺对应 mod 时那个菜单无反应，其余功能照常。
 - 预览使用 Herdr 的 TextView 渲染 Markdown；HTML 中的脚本不执行，样式以 Herdr 主题为准。
 - tabs-plus 是 0.1.21 内置 tabs 的快照克隆；Herdr 升级后需要重新克隆并补按钮。
 - 每个 space 一棵树，切换 space 时页签不跨 space 保留；编辑器侧栏按 space 记住三种状态——收起 / 展开 / 全屏，切回各自的 space 会还原各自的状态，首次进入某 space 时保持当前状态并记下。侧栏宽度仍然全局一份（布局里 panel 的 px），不按 space 区分。

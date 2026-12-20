@@ -44,7 +44,7 @@ function readEntry(path) {
     return { path, text, head: null, body: text };
   }
   const head = text.slice(0, end + END.length).replace(/\s*$/, '') + '\n\n';
-  const body = text.slice(end + END.length).replace(/^\r?\n+/, '');
+  const body = text.slice(end + END.length).replace(/^(?:\r?\n)+/, '');
   return { path, text, head, body };
 }
 

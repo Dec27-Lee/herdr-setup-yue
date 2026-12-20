@@ -78,7 +78,7 @@ git commit -am "Update ..." && git tag vX.Y.Z && git push origin main --follow-t
 
 ```text
 layouts/            两个布局（完整版 + 纯样式版）
-mods/               appearance、code-editor、ce-tab-menu、pane-equalize、tabs-plus、win-toast
+mods/               appearance、code-editor、ce-tab-menu、ce-tree-menu、pane-equalize、tabs-plus、win-toast
 themes/             vercel-soft.json
 fragments/          settings / keys 合并片段
 docs/               安装指南、主题与样式说明、当前配置、更新指南（中文）

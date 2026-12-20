@@ -9,7 +9,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $MyInvocation.MyCommand.Path
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-$mods = @('appearance', 'code-editor', 'ce-tab-menu', 'pane-equalize', 'tabs-plus', 'win-toast')
+$mods = @('appearance', 'code-editor', 'ce-tab-menu', 'ce-tree-menu', 'pane-equalize', 'tabs-plus', 'win-toast')
 
 function Write-Step([string]$Message) {
     Write-Host "== $Message" -ForegroundColor Cyan

@@ -3,6 +3,18 @@
 > 本文件只在准备提交、发布到 GitHub 前更新，不随日常开发逐条追加。
 > 格式：`## vX.Y.Z — YYYY-MM-DD`，条目用中文，版本按从新到旧排列。
 
+## v0.1.14 — 2026-12-20
+
+- `code-editor`：文件树与打开的文件实时刷新。修复 Windows 上 `watchFolder` 返回 `\\?\` 长路径（网络共享为 `\\?\UNC\`）导致路径永远匹配不上——之前连「外部修改已打开文件」也不会刷新。事件到达后只重列受影响的已加载目录（根 + 已展开的子目录），内容未变化时（`sameEntries`）不重绘，保存文件不闪树、不丢滚动位置；删除文件夹后自动清理展开缓存；git 标记跟随刷新（至多 3 秒一次）。
+- `code-editor`：切换 space 时在根目录重列之外，再核对该工作区已展开的子目录与所有打开的文件；窗口重新聚焦（`window().active` 由 false 变 true）也整体校正一次，离开期间的新增/改动会补上。
+- 新增 mod `ce-tree-menu`：文件树右键菜单。文件夹：新建文件 / 新建文件夹 / 在此文件夹中搜索文件 / 在文件资源管理器中显示 / 在集成终端中打开 / 剪切 / 复制 / 粘贴 / 复制路径 / 复制相对路径 / 重命名 / 删除；文件另有「在侧边打开」，Markdown 另有「打开预览 / 返回源码」；在树空白处右键是工作区根菜单（仅新建、搜索、终端、粘贴、复制路径）。新建/重命名为输入框（可输入 `src/a.txt` 子路径），删除有确认框；同名目标拒绝覆盖；重命名同步页签、编辑器路径与草稿/光标等按路径索引的状态；远端 space 隐藏「在资源管理器中显示」。
+- `code-editor`：快速打开支持限定目录（树菜单「在此文件夹中搜索文件…」）。
+- `code-editor`：删除成功后才关闭该路径的页签（失败时保留页签与草稿）；外部变更检查在读盘期间切了工作区时丢弃过期结果，避免写错空间。
+- `code-editor`：新增 `io.js` 的新建文件/文件夹、重命名、删除、复制/移动接口（本机走 `writeTextFile`/`fs`，Windows 经 PowerShell，POSIX 用 `sh`）；「在集成终端中打开」走 herdr 的 `run("tab.new", { folder })`（app 命令不是 `hc` 子命令）。
+- 脚本与文档：`manifest.json`、`sync.mjs`、`install/verify` 脚本、AGENTS/CLAUDE、README、`docs/install-guide.md`、`docs/updating.md`、`docs/current-setup.md` 加入 `ce-tree-menu`；修复 `sync-agents.mjs` 在 CRLF 正文边界上的解析。
+- 测试：纯函数新增 `parentRel`、`sameEntries`、`watchPathPosix`、`dirsToRefresh`、`cleanChildPath` 及用例（共 162 项）。
+
+
 ## v0.1.13 — 2026-12-18
 
 - `code-editor`：编辑器正文的 `Ctrl+F` / `Ctrl+H` / `Ctrl+P` 改由纯 `Input` 上下文的键绑定接住——0.1.21 实测 `EditorState` 的键盘上下文链只有 `Input`，不继承外层 `key_context("CodeEditor")`，之前这些键被编辑器内置的 Emacs 键吞掉；焦点在文件树时 `Ctrl+F` 仍是文件搜索。

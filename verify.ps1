@@ -4,7 +4,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$mods = @('appearance', 'code-editor', 'ce-tab-menu', 'pane-equalize', 'tabs-plus', 'win-toast')
+$mods = @('appearance', 'code-editor', 'ce-tab-menu', 'ce-tree-menu', 'pane-equalize', 'tabs-plus', 'win-toast')
 
 $herdr = Get-Command herdr-app -ErrorAction SilentlyContinue
 if (-not $herdr) { throw 'herdr-app not found in PATH' }

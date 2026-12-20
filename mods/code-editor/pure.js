@@ -303,3 +303,80 @@ export function toNative(p) {
   if (/^[A-Za-z]:\//.test(s) || s.startsWith("//")) return s.replace(/\//g, "\\");
   return s;
 }
+
+/** The folder part of a relative POSIX path; "" for a top-level name. */
+export function parentRel(rel) {
+  const s = String(rel ?? "");
+  const i = s.lastIndexOf("/");
+  return i < 0 ? "" : s.slice(0, i);
+}
+
+/** Two directory listings are equivalent when they name the same entries with
+ *  the same folder flags (in the same order: listDir sorts). A watched save
+ *  that only touched contents then skips the re-render. */
+export function sameEntries(a, b) {
+  const x = Array.isArray(a) ? a : null;
+  const y = Array.isArray(b) ? b : null;
+  if (!x || !y || x.length !== y.length) return false;
+  for (let i = 0; i < x.length; i++) {
+    if (x[i]?.name !== y[i]?.name || Boolean(x[i]?.dir) !== Boolean(y[i]?.dir)) return false;
+  }
+  return true;
+}
+
+/** A path reported by watchFolder as POSIX. Windows reports `\\?\` long paths
+ *  (`\\?\UNC\srv\share` for network shares); the prefix is dropped so the path
+ *  compares equal to the ones the mod builds itself. */
+export function watchPathPosix(path) {
+  let s = String(path ?? "");
+  if (/^\\\\\?\\UNC\\/i.test(s)) s = `\\\\${s.slice(8)}`;
+  else if (/^\\\\\?\\/.test(s)) s = s.slice(4);
+  return s.replace(/\\/g, "/");
+}
+
+/** Directories to re-list after watchFolder reported `paths`: the loaded folder
+ *  each changed path sits in, or every loaded folder when a path is the root
+ *  itself ("refresh everything"). Paths outside `root` and paths inside a
+ *  collapsed folder contribute nothing. `loaded` holds every directory whose
+ *  listing is kept ("" = the root); the returned names keep their case. */
+export function dirsToRefresh(paths, root, loaded) {
+  const rootAbs = watchPathPosix(root).replace(/\/+$/, "").toLowerCase();
+  if (!rootAbs) return [];
+  const byLower = new Map();
+  byLower.set("", "");
+  for (const dir of loaded ?? []) {
+    const key = String(dir ?? "");
+    if (key) byLower.set(key.toLowerCase(), key);
+  }
+  const out = new Set();
+  for (const raw of paths ?? []) {
+    const abs = watchPathPosix(raw).replace(/\/+$/, "").toLowerCase();
+    if (!abs) continue;
+    if (abs === rootAbs) {
+      for (const key of byLower.values()) out.add(key);
+      continue;
+    }
+    if (!abs.startsWith(`${rootAbs}/`)) continue;
+    const rel = abs.slice(rootAbs.length + 1);
+    const slash = rel.lastIndexOf("/");
+    const parent = slash < 0 ? "" : rel.slice(0, slash);
+    const key = byLower.get(parent.toLowerCase());
+    if (key !== undefined) out.add(key);
+  }
+  return [...out];
+}
+
+/** A name typed into "new file", "new folder" or "rename": relative, non-empty,
+ *  not absolute, no "." / ".." segment and no Windows-reserved characters.
+ *  Returns the normalized relative path, or null when unusable. */
+export function cleanChildPath(name) {
+  const s = String(name ?? "").replace(/\\/g, "/").trim().replace(/^\.\/+/, "").replace(/\/+$/, "");
+  if (!s || /^[A-Za-z]:/.test(s) || s.startsWith("/")) return null;
+  const parts = s.split("/").filter(Boolean);
+  if (!parts.length) return null;
+  for (const part of parts) {
+    if (part === "." || part === "..") return null;
+    if (/[<>:"|?*\x00-\x1f]/.test(part)) return null;
+  }
+  return parts.join("/");
+}

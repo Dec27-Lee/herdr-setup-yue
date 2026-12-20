@@ -6,7 +6,7 @@
 ## 版本
 
 - Herdr App `0.1.21` / herdr-core `0.1.23`，Windows 11。
-- 六个 mod 在发布时都通过 `herdr-app check`，`herdr-app status` 的 `errors` 为 `[]`。
+- 七个 mod 在发布时都通过 `herdr-app check`，`herdr-app status` 的 `errors` 为 `[]`。
 
 ## 布局与外观
 
@@ -60,6 +60,7 @@
 | `appearance` | 外观设置面板；选图依赖 PowerShell |
 | `code-editor` | 文件树 + 多页签编辑器 + Markdown 预览 + 链接跳转 |
 | `ce-tab-menu` | 页签右键菜单（code-editor 必需） |
+| `ce-tree-menu` | 文件树右键菜单（code-editor 必需） |
 | `pane-equalize` | 自动均分、终端标题优先、焦点跟随（当前关闭） |
 | `tabs-plus` | 标签栏 + 文件树按钮 |
 | `win-toast` | Herdr 通知转发到 Windows 通知中心；文案 = 工作区 · 标签 + 状态 · 终端标题，转发状态默认 blocked + done（`shared("win-toast.kinds")` 可改）；Herdr 窗口在前台时不发，只留应用内 toast |

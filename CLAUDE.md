@@ -3,6 +3,7 @@
 > 只改其中一份，然后运行 `npm run sync-agents`（默认把较新的一份同步到另一份，可用 `--from agents|claude` 指定）；`npm run check-agents` 校验是否一致。
 <!-- sync:end -->
 
+
 # Herdr setup — agent instructions
 
 本仓库是 Yue 的 Herdr 配置与 mod 参考。Herdr 桌面 App 会热加载 `~/.config/herdr-app` 下的布局、按键、主题和 mod；按本文件安装、修改和验证。
@@ -52,6 +53,7 @@ cd herdr-setup-yue
 | `mods/appearance/` | 外观设置面板（主题/背景/终端参数/布局尺寸/焦点跟随） |
 | `mods/code-editor/` | 右侧文件树 + 多页签编辑器 + Markdown 预览 + 链接跳转 |
 | `mods/ce-tab-menu/` | 页签右键菜单（code-editor 必需） |
+| `mods/ce-tree-menu/` | 文件树右键菜单：新建/重命名/删除/剪切复制粘贴/终端/预览/搜索（code-editor 必需） |
 | `mods/pane-equalize/` | 克隆自内置 `pane`：自动均分、终端标题优先、焦点跟随鼠标 |
 | `mods/tabs-plus/` | 克隆自内置 `tabs`：`+` 右边加「文件」按钮（侧栏开关）；挂载 code-editor 时隐藏自带的 Files/Changes 按钮 |
 | `mods/win-toast/` | 把 Herdr 通知转发到 Windows 通知中心（仅 Windows；Herdr 窗口在前台时不发，只留应用内 toast）；通知文案换成「工作区 · 标签」+「状态 · 终端标题」，转发哪些 agent 状态由 `shared("win-toast.kinds")` 控制（默认 blocked + done） |
@@ -73,6 +75,7 @@ cd herdr-setup-yue
 herdr-app check ~/.config/herdr-app/mods/appearance
 herdr-app check ~/.config/herdr-app/mods/code-editor
 herdr-app check ~/.config/herdr-app/mods/ce-tab-menu
+herdr-app check ~/.config/herdr-app/mods/ce-tree-menu
 herdr-app check ~/.config/herdr-app/mods/pane-equalize
 herdr-app check ~/.config/herdr-app/mods/tabs-plus
 herdr-app check ~/.config/herdr-app/mods/win-toast
@@ -88,7 +91,7 @@ Windows 下把 `~` 换成 `$env:USERPROFILE`。仓库根目录也提供 `verify.
 - **弹窗不跟随透图**：`appearance` 只让 `chrome`（侧栏、顶底栏）跟随透明度，`surface`/`popover`/`raised` 必须保持 6 位不透明，否则 Settings、外观面板、菜单会看不清。实现细节见 `mods/appearance/RECIPE.md` 与 `docs/theme-style.md`；要让弹窗可调透明，先改代码，再同步这两处和 README。
 - **`panel` 必须是直接 block**：不要放进 `stack`。个人 mod 作为 `stack` 的 active 子项时，Herdr 启动阶段会自动隐藏 panel。
 - **`main-equalize` 的 pane header 必须指向 `pane-equalize`**；换回自带 `pane` 会失去自动均分和焦点跟随。
-- **code-editor 依赖 `ce-tab-menu`**；缺它时页签右键无反应，其余功能不受影响。远端 space 的读写方式、128 KB 上限、目录 watch 限制、链接跳转见 `mods/code-editor/README.md`。
+- **code-editor 依赖 `ce-tab-menu` 与 `ce-tree-menu`**；缺前者时页签右键无反应，缺后者时文件树右键无反应，其余功能不受影响。远端 space 的读写方式、128 KB 上限、目录 watch 限制、链接跳转见 `mods/code-editor/README.md`。
 - **mod 写法**：不要在 `render` 里 `notify()`（切换 space 会冻结视图）；`cx` 不能跨回调保存；动画用 `.frames()` / `.loop()`，不要用定时器做动画；`checking()` 期间不要启动定时器或写文件。
 - **不要提交或手改运行时文件**：`shared.json`、`view.json`、`window.json`、`windows.json`、`seen.json`、`installed.json`、`update-notes*`、`layouts/.state/`、`frame/`、`*.sock`、`*.error`、`gpui-kit.d.ts`、`jsconfig.json`。
 - **背景图不入库**：布局用 `backgrounds/wallpaper.jpg` 占位；换图后要切走再切回布局才重新加载。
@@ -102,7 +105,7 @@ Windows 下把 `~` 换成 `$env:USERPROFILE`。仓库根目录也提供 `verify.
 现场改完后：
 
 ```bash
-npm run sync              # 回同步 6 个 mod、main-equalize 布局、vercel-soft 主题、settings/keys 片段
+npm run sync              # 回同步 7 个 mod、main-equalize 布局、vercel-soft 主题、settings/keys 片段
 npm run sync -- --dry-run # 预演，不写文件
 npm run sync-agents       # AGENTS.md / CLAUDE.md 双向同步（改过任一份时）
 npm run check-agents      # 校验两份是否一致

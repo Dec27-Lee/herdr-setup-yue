@@ -277,6 +277,7 @@ eq(dropTarget(groups2, boundsNoBar, 110, 200, drag).mode, "split", "dropTarget b
 
 // findMatches / findIndexFrom: in-file find state machine.
 import { findIndexFrom, findMatches } from "../pure.js";
+import { cleanChildPath, dirsToRefresh, parentRel, sameEntries, watchPathPosix } from "../pure.js";
 const fm = (text, query, caseSensitive) => findMatches(text, query, { caseSensitive }).map((m) => `${m.start}-${m.end}`).join(",");
 eq(fm("abc ABC abc", "abc"), "0-3,4-7,8-11", "findMatches is case-insensitive by default");
 eq(fm("abc ABC abc", "abc", true), "0-3,8-11", "findMatches caseSensitive skips different case");
@@ -288,5 +289,42 @@ eq(findIndexFrom([{ start: 0, end: 3 }, { start: 8, end: 11 }], 5), 1, "findInde
 eq(findIndexFrom([{ start: 0, end: 3 }, { start: 8, end: 11 }], 8), 1, "findIndexFrom includes a match starting exactly at pos");
 eq(findIndexFrom([{ start: 0, end: 3 }, { start: 8, end: 11 }], 99), 0, "findIndexFrom wraps to the first match");
 eq(findIndexFrom([], 0), -1, "findIndexFrom empty list is -1");
+
+// parentRel / cleanChildPath: names typed into the file tree's right-click menu.
+eq(parentRel("src/a/b.ts"), "src/a", "parentRel takes the folder part");
+eq(parentRel("a.ts"), "", "parentRel top-level name is the root");
+eq(cleanChildPath("a.txt"), "a.txt", "cleanChildPath keeps a plain name");
+eq(cleanChildPath(" src/a.txt "), "src/a.txt", "cleanChildPath trims and keeps subpaths");
+eq(cleanChildPath("./a.txt"), "a.txt", "cleanChildPath drops a leading ./");
+eq(cleanChildPath("a/../b.txt"), null, "cleanChildPath rejects .. segments");
+eq(cleanChildPath("C:/x"), null, "cleanChildPath rejects drive-absolute paths");
+eq(cleanChildPath("/etc/passwd"), null, "cleanChildPath rejects rooted paths");
+eq(cleanChildPath("   "), null, "cleanChildPath rejects blank names");
+eq(cleanChildPath("a:b.txt"), null, "cleanChildPath rejects Windows-reserved characters");
+
+// sameEntries: a watched save that only changed contents must not re-render the tree.
+eq(sameEntries([{ name: "a", dir: false }], [{ name: "a", dir: false }]), true, "sameEntries equal listings");
+eq(sameEntries([{ name: "a", dir: false }], [{ name: "a", dir: true }]), false, "sameEntries notices a type change");
+eq(sameEntries([{ name: "a", dir: false }], [{ name: "a", dir: false }, { name: "b", dir: false }]), false, "sameEntries notices an added entry");
+eq(sameEntries(undefined, []), false, "sameEntries missing listing is not equal");
+
+// dirsToRefresh: watchFolder paths -> loaded folders to re-list.
+const loadedDirs = ["", "src", "src/deep"];
+eq(dirsToRefresh(["E:/p/src/a.ts"], "E:/p", loadedDirs).join(","), "src", "dirsToRefresh maps a file to its folder");
+eq(dirsToRefresh(["E:/p/a.ts"], "E:/p", loadedDirs).join(","), "", "dirsToRefresh maps a root-level file to the root");
+eq(dirsToRefresh(["E:/p/src/deep/y.ts"], "E:/p", loadedDirs).join(","), "src/deep", "dirsToRefresh maps a deep file to its loaded folder");
+eq(dirsToRefresh(["E:/p/src/deep/x/y.ts"], "E:/p", loadedDirs).length, 0, "dirsToRefresh ignores a change inside an unexpanded subfolder");
+eq(dirsToRefresh(["E:/p/other/x.ts"], "E:/p", loadedDirs).length, 0, "dirsToRefresh ignores collapsed folders");
+eq(dirsToRefresh(["E:/p"], "E:/p", loadedDirs).sort().join(","), ",src,src/deep", "dirsToRefresh refreshes every loaded folder for the root");
+eq(dirsToRefresh(["E:/other/x.ts"], "E:/p", loadedDirs).length, 0, "dirsToRefresh ignores paths outside the root");
+eq(dirsToRefresh(["E:\\p\\SRC\\a.ts"], "E:/p", loadedDirs).join(","), "src", "dirsToRefresh is case-insensitive and takes native paths");
+eq(dirsToRefresh(["E:/p/src/a.ts"], "E:/p/", loadedDirs).join(","), "src", "dirsToRefresh tolerates a trailing slash on the root");
+
+// watchPathPosix: Windows reports \\?\ long paths and \\?\UNC\ share paths.
+eq(watchPathPosix("\\\\?\\E:\\Develop_E\\repo\\a.ts"), "E:/Develop_E/repo/a.ts", "watchPathPosix strips the long-path prefix");
+eq(watchPathPosix("\\\\?\\UNC\\srv\\share\\a.ts"), "//srv/share/a.ts", "watchPathPosix rewrites UNC long paths");
+eq(watchPathPosix("E:\\repo\\a.ts"), "E:/repo/a.ts", "watchPathPosix keeps plain native paths");
+eq(watchPathPosix("/home/u/a.ts"), "/home/u/a.ts", "watchPathPosix keeps POSIX paths");
+eq(dirsToRefresh(["\\\\?\\E:\\p\\src\\a.ts"], "E:/p", loadedDirs).join(","), "src", "dirsToRefresh accepts Windows long watch paths");
 
 console.log(`ALL PASS ${count}`);

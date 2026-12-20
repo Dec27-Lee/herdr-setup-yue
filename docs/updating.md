@@ -65,7 +65,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 | 内容 | 是否同步 | 说明 |
 | --- | --- | --- |
-| `mods/appearance`、`code-editor`、`ce-tab-menu`、`pane-equalize`、`tabs-plus`、`win-toast` | 是 | 排除 `gpui-kit.d.ts`、`jsconfig.json`（Herdr 自动生成）和 `VERIFY.md`（含本机路径） |
+| `mods/appearance`、`code-editor`、`ce-tab-menu`、`ce-tree-menu`、`pane-equalize`、`tabs-plus`、`win-toast` | 是 | 排除 `gpui-kit.d.ts`、`jsconfig.json`（Herdr 自动生成）和 `VERIFY.md`（含本机路径） |
 | `layouts/main-equalize.json` | 是 | 根 `background.image` 自动改写为 `backgrounds/wallpaper.jpg` |
 | `layouts/main-equalize-style-only.json` | 否 | 纯样式模板，手工维护；外观字段改动后如需同步，复制完整布局并删掉 `panel` 列、`toast`、`link_handlers`，tabs 改回内置 `tabs` |
 | `themes/vercel-soft.json` | 是 | 其余 37 套转换主题只在本地，不发布 |
@@ -81,7 +81,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 ## 4. 各类 mod 的更新规则
 
-### 自建 mod（appearance / code-editor / ce-tab-menu / win-toast）
+### 自建 mod（appearance / code-editor / ce-tab-menu / ce-tree-menu / win-toast）
 
 1. 在 `~/.config/herdr-app/mods/<name>/` 里改，Herdr 会热加载。
 2. `herdr-app check` 通过、实际界面验证后，`npm run sync`。
@@ -108,7 +108,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 1. 记录新版本：`herdr-app --version`、`hc --version`，更新 `AGENTS.md` 与 `manifest.json` 的版本锚点。
 2. `herdr-app status`，确认 `errors` 为 `[]`。
-3. 六个 mod 各跑一次 `herdr-app check`。
+3. 七个 mod 各跑一次 `herdr-app check`。
 4. 对比上游 `main` 布局、`pane`、`tabs` 是否有字段或优先级变化；`main-equalize`、`pane-equalize`、`tabs-plus` 是克隆，不会自动跟随。
 5. 实际界面验证：切换布局、分栏/关闭 pane、焦点跟随、代码编辑器侧栏、页签右键菜单、Markdown 预览、Windows 通知。
 6. 更新 `CHANGELOG.md`，必要时升 `manifest.json` 版本并打新 tag。

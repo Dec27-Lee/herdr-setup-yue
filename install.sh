@@ -14,7 +14,7 @@ for arg in "$@"; do
 done
 
 stamp="$(date +%Y%m%d-%H%M%S)"
-mods=(appearance code-editor ce-tab-menu pane-equalize tabs-plus win-toast)
+mods=(appearance code-editor ce-tab-menu ce-tree-menu pane-equalize tabs-plus win-toast)
 
 backup() {
   if [ -e "$1" ]; then

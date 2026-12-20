@@ -37,12 +37,14 @@ function rowElement(ctx, row, t) {
   return h_flex().id(`ce-tree-${ctx.epoch ?? 0}-${path}`)
     .h(28).flex_none().pl(8 + depth * 18).pr(8).gap(7).items_center().rounded(7).cursor_pointer()
     .when(path === ctx.activePath, el => el.bg(t.selected))
+    .when(path === ctx.selectedPath && path !== ctx.activePath, el => el.bg(t.hover))
     .when(revealed, el => el.bg(t.accent).text_color(t.accent_foreground))
     .hover(s => s.bg(t.hover))
     // 必须用事件回调自带的 cx：render 期间捕获的 cx 在渲染结束后失效
     // （"cx is no longer valid: it was captured during an earlier call"），
     // 用它发起的异步操作会永久挂起。
     .on_click((_event, cx) => entry.dir ? ctx.onToggleFolder(path, cx) : ctx.onOpenFile(path, cx))
+    .on_mouse_down("right", (event, cx) => { cx.stop_propagation(); ctx.onContextMenu(path, entry, event, cx); })
     .child(entry.dir ? svg(`mods/files/chevron-${open ? "down" : "right"}.svg`).size(12).flex_none().text_color(revealed ? t.accent_foreground : t.dim) : div().w(12).flex_none())
     .child(svg(`mods/files/${entry.dir ? "folder" : "file"}.svg`).size(14).flex_none().text_color(revealed ? t.accent_foreground : t.muted))
     .child(div().flex_1().min_w(0).truncate().child(entry.name))
@@ -51,11 +53,18 @@ function rowElement(ctx, row, t) {
 
 export function renderTree(ctx) {
   const t = theme(), rootEntries = ctx.entries.get("") ?? [];
+  // 空白处右键 = 工作区根菜单（VS Code 行为）：新建文件/文件夹、粘贴等。
+  // 行自己的右键会 stop_propagation，不会冒泡到这里。
+  const rootName = String(ctx.root ?? "").replace(/\/+$/, "").split("/").pop() || String(ctx.root ?? "");
   // 行直接作为滚动区域的子级（与内置 files mod 相同），这样 ScrollHandle.scroll_to_item
   // 可以按行下标定位。行与「加载中/空态」提示都有稳定 id（行 id 含 epoch），
   // 整行集合变化时 GPUI 按 id 识别为删除+新建，而不是把新旧行按位置配对。
   return v_flex().id("code-editor-tree").flex_1().min_h(0).overflow_y_scrollbar().p(6).text_color(t.foreground).text_size(13)
     .when(Boolean(ctx.scrollHandle), el => el.track_scroll(ctx.scrollHandle))
+    .when(Boolean(ctx.root), el => el.on_mouse_down("right", (event, cx) => {
+      cx.stop_propagation();
+      ctx.onContextMenu("", { name: rootName, dir: true }, event, cx);
+    }))
     .children(visibleRows(ctx).map((row) => rowElement(ctx, row, t)))
     .when(Boolean(ctx.error), el => el.child(div().id("ce-tree-error").p(8).text_size(12).text_color(t.ansi1).child(ctx.error)))
     .when(!ctx.error && !rootEntries.length, el => el.child(div().id("ce-tree-empty").p(8).text_size(12).text_color(t.dim)
