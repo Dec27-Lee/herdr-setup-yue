@@ -1,18 +1,22 @@
 ﻿// IO for the code editor mod: listing, reading, conditionally writing, and git
 // marks. Every exported function resolves to its contract shape and never
 // throws. Paths are POSIX in and out; only native commands get backslashes.
-import { hc, home, readTextFile, settings, window, writeTextFile } from "herdr";
+import { appHome, hc, home, readTextFile, settings, window, writeTextFile } from "herdr";
 import { platform as hostPlatform } from "process";
 import * as fs from "fs/promises";
-import { toNative, toPosix } from "./pure.js";
+import { decodeBase64, hashBytes, imageCacheName, imageHeaderSize, isRaster, isSvg, svgSize, toNative, toPosix } from "./pure.js";
 
 const PER_FOLDER = 500;
 const TOTAL = 5000;
 const MAX_FILE_BYTES = 1048576;
+const MAX_IMAGE_BYTES = 4194304;
+const IMAGE_CACHE_DIR = "data/code-editor-images";
 const MISSING = "This file is no longer available";
 const BINARY = "Binary file · no text preview";
 const TOO_LARGE = "File too large";
+const IMAGE_TOO_LARGE = "Image too large (limit 4 MiB)";
 const EXEC_TIMEOUT = 8000;
+const IMAGE_READ_TIMEOUT = 20000;
 
 // herdr 的 exec() 通道在本机会偶发永久挂起（与 hc 无关）：改用 hc exec，
 // 它由 herdr-core 直接运行程序，且 --timeout 由 core 强制结束进程。
@@ -214,9 +218,31 @@ async function fileSize(abs, on = null) {
   }
 }
 
+/** Return "file" | "directory" | "missing" for local or remote paths.
+ *  fs/stat is limited to the granted home; other roots use the same hc exec
+ *  channel as the rest of this module, so E:/ and remote workspace links work. */
+export async function pathKind(abs, on = null) {
+  if (!abs) return "missing";
+  try {
+    if (!on && granted(abs)) {
+      const stat = await fs.stat(abs);
+      return typeof stat?.isDirectory === "function" && stat.isDirectory() ? "directory" : "file";
+    }
+    const windows = on ? (await remoteShell(on)) === "windows" : nativeWindows();
+    const r = windows
+      ? await run("powershell", ["-NoProfile", "-Command", `$p='${psQuote(toNative(abs))}'; if (Test-Path -LiteralPath $p) { if ((Get-Item -LiteralPath $p).PSIsContainer) { 'directory' } else { 'file' } } else { 'missing' }`], { timeout: EXEC_TIMEOUT, on })
+      : await run("sh", ["-c", 'if [ -d "$1" ]; then printf directory; elif [ -f "$1" ]; then printf file; else printf missing; fi', "files", abs], { timeout: EXEC_TIMEOUT, on });
+    if (r.code !== 0) return "missing";
+    const out = r.stdout.trim();
+    return out === "directory" || out === "file" ? out : "missing";
+  } catch {
+    return "missing";
+  }
+}
+
 /** Read a text file: null text plus a message for missing, binary or >1 MiB files.
  *  `on` 是远程机器名；远程时用 readTextFile 的远程通道读取。 */
-export async function readText(root, rel, on = null) {
+async function readTextOnly(root, rel, on = null) {
   const abs = absPath(root, rel);
   if (!abs) return { text: null, error: MISSING };
   try {
@@ -251,6 +277,145 @@ export async function readText(root, rel, on = null) {
   }
 }
 
+// image() 只接受 appHome 内的相对路径。二进制图片先读成字节，再写入内容寻址
+// 缓存；远端或 home 外的文件走 base64 命令通道，单张限制 4 MiB 以避开 8 MiB 输出上限。
+// 一次子进程同时做大小检查与读取：超限只回标记，既不把超大文件读进内存，
+// 也省掉原来"先探测大小、再读一次"的第二次进程启动（E: 工作区约 0.2-0.4 s）。
+// 标记带 # 前缀，base64 字符集里没有 #，不会和内容混淆。
+const IMAGE_MISSING = "#missing";
+const IMAGE_OVER_LIMIT = "#too_large";
+
+async function readBinary(abs, on, yieldControl) {
+  if (!on && granted(abs)) {
+    try {
+      const stat = await fs.stat(abs);
+      if (stat.size > MAX_IMAGE_BYTES) return { status: "tooLarge", bytes: null };
+      return { status: "ok", bytes: new Uint8Array(await fs.readFile(abs)) };
+    } catch (error) {
+      if (notFound(error)) return { status: "missing", bytes: null };
+      // home 外的路径或 fs 沙箱限制继续走命令通道。
+    }
+  }
+  const windows = on ? (await remoteShell(on)) === "windows" : nativeWindows();
+  const r = windows
+    ? await run("powershell", ["-NoProfile", "-Command", `$p='${psQuote(toNative(abs))}'; if (-not (Test-Path -LiteralPath $p)) { '${IMAGE_MISSING}' } else { $f=Get-Item -LiteralPath $p; if ($f.Length -gt ${MAX_IMAGE_BYTES}) { '${IMAGE_OVER_LIMIT}' } else { '#'+[Convert]::ToBase64String([IO.File]::ReadAllBytes($p)) } }`], { timeout: IMAGE_READ_TIMEOUT, on })
+    : await run("sh", ["-c", `if [ ! -e "$1" ] && [ ! -L "$1" ]; then printf '${IMAGE_MISSING}'; elif [ "$(wc -c < "$1")" -gt ${MAX_IMAGE_BYTES} ]; then printf '${IMAGE_OVER_LIMIT}'; else printf '#'; base64 < "$1" | tr -d "\\n"; fi`, "files", abs], { timeout: IMAGE_READ_TIMEOUT, on });
+  if (r.code !== 0) throw new Error((r.stderr || r.stdout || "Cannot read image").trim());
+  const out = String(r.stdout ?? "").trim();
+  if (out === IMAGE_MISSING) return { status: "missing", bytes: null };
+  if (out === IMAGE_OVER_LIMIT) return { status: "tooLarge", bytes: null };
+  return { status: "ok", bytes: await decodeBase64(out.replace(/^#/, ""), yieldControl) };
+}
+
+async function writeImageCache(rel, bytes, yieldControl) {
+  const data = bytes instanceof Uint8Array ? bytes : Uint8Array.from(bytes ?? []);
+  const stamp = await hashBytes(data, yieldControl);
+  const name = imageCacheName(rel, stamp);
+  const dir = `${appHome()}/${IMAGE_CACHE_DIR}`;
+  const dest = `${dir}/${name}`;
+  await fs.mkdir(dir, { recursive: true });
+  try {
+    const stat = await fs.stat(dest);
+    if (stat.size === data.length) return { stamp, path: `${IMAGE_CACHE_DIR}/${name}` };
+  } catch {}
+  await fs.writeFile(dest, data);
+  return { stamp, path: `${IMAGE_CACHE_DIR}/${name}` };
+}
+
+// Windows 本机、home 外的位图：在一次 PowerShell 里完成 大小检查 → SHA256 →
+// 写入 appHome 缓存，不再把 5–8 MB base64 传回 QuickJS 再解码/哈希。
+// 实测 1.5 MB 图片：读回+解码+哈希约 2.8 s，其中进程启动只占 0.5 s。
+// 失败时返回 null，调用方回退到通用读取路径，行为不变。
+async function copyRasterToCache(abs, rel) {
+  const cacheDir = `${appHome()}/${IMAGE_CACHE_DIR}`;
+  // 输出 "#<stamp>|<W>x<H>"：尺寸用于把预览的点击命中区限定在图片上；
+  // WebP 等 System.Drawing 不认识的格式留空，调用方回退整块预览。
+  const script = `$p='${psQuote(toNative(abs))}'; $d='${psQuote(toNative(cacheDir))}'; if (-not (Test-Path -LiteralPath $p)) { '${IMAGE_MISSING}' } else { $f=Get-Item -LiteralPath $p; if ($f.Length -gt ${MAX_IMAGE_BYTES}) { '${IMAGE_OVER_LIMIT}' } else { $b=[IO.File]::ReadAllBytes($p); $h=[Security.Cryptography.SHA256]::Create().ComputeHash($b); $s=$f.Length.ToString('x')+'-'+([BitConverter]::ToString($h).Replace('-','').ToLower().Substring(0,16)); [IO.Directory]::CreateDirectory($d) | Out-Null; $dest=[IO.Path]::Combine($d, ($s+$f.Extension.ToLower())); if (-not (Test-Path -LiteralPath $dest)) { [IO.File]::WriteAllBytes($dest, $b) }; $sz=''; try { Add-Type -AssemblyName System.Drawing -ErrorAction Stop; $i=[Drawing.Image]::FromFile($p); $sz="$($i.Width)x$($i.Height)"; $i.Dispose() } catch {}; '#'+$s+'|'+$sz } }`;
+  const r = await run("powershell", ["-NoProfile", "-Command", script], { timeout: IMAGE_READ_TIMEOUT });
+  if (r.code !== 0) throw new Error((r.stderr || r.stdout || "Cannot read image").trim());
+  const out = String(r.stdout ?? "").trim();
+  if (out === IMAGE_MISSING) return { status: "missing" };
+  if (out === IMAGE_OVER_LIMIT) return { status: "tooLarge" };
+  if (!out.startsWith("#")) throw new Error("Cannot read image");
+  const [stamp, dims] = out.slice(1).split("|");
+  const m = /^(\d+)x(\d+)$/.exec(String(dims ?? "").trim());
+  return {
+    status: "ok",
+    stamp,
+    size: m ? { width: Number(m[1]), height: Number(m[2]) } : null,
+    image: `${IMAGE_CACHE_DIR}/${imageCacheName(rel, stamp)}`,
+  };
+}
+
+async function readImage(root, rel, on, yieldControl) {
+  const abs = absPath(root, rel);
+  if (!abs) return { text: null, error: MISSING };
+  if (isSvg(rel)) {
+    const read = await readTextOnly(root, rel, on);
+    if (read.error) return read;
+    try {
+      const cached = await writeImageCache(rel, await utf8BytesAsync(read.text, yieldControl), yieldControl);
+      return { ...read, image: cached.path, size: svgSize(read.text) };
+    } catch (error) {
+      return { text: null, error: errorMessage(error) };
+    }
+  }
+  if (!on && !granted(abs) && nativeWindows()) {
+    try {
+      const fast = await copyRasterToCache(abs, rel);
+      if (fast.status === "missing") return { text: null, error: MISSING };
+      if (fast.status === "tooLarge") return { text: null, error: IMAGE_TOO_LARGE };
+      return { text: "", error: null, image: fast.image, stamp: fast.stamp, size: fast.size ?? null };
+    } catch {
+      // 回退到通用读取路径。
+    }
+  }
+  try {
+    const read = await readBinary(abs, on, yieldControl);
+    if (read.status === "missing") return { text: null, error: MISSING };
+    if (read.status === "tooLarge") return { text: null, error: IMAGE_TOO_LARGE };
+    const bytes = read.bytes;
+    if (bytes.length > MAX_IMAGE_BYTES) return { text: null, error: IMAGE_TOO_LARGE };
+    const cached = await writeImageCache(rel, bytes, yieldControl);
+    // 位图不进入文本编辑器；stamp 供外部变更检查比较，text 留空。
+    return { text: "", error: null, image: cached.path, stamp: cached.stamp, bytes: bytes.length, size: imageHeaderSize(bytes, rel) };
+  } catch (error) {
+    return { text: null, error: errorMessage(error) };
+  }
+}
+
+/** Put a local image on the clipboard (Windows). The viewer passes the absolute
+ *  path of its appHome cache file. Clipboard needs an STA thread, so this runs
+ *  through Windows PowerShell with -STA; other platforms report unsupported. */
+export async function copyImage(abs) {
+  if (!nativeWindows()) return { ok: false, message: "复制图片仅支持 Windows" };
+  try {
+    const script = `Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing; $i=[Drawing.Image]::FromFile('${psQuote(toNative(abs))}'); try { [Windows.Forms.Clipboard]::SetImage($i) } finally { $i.Dispose() }`;
+    const r = await run("powershell", ["-STA", "-NoProfile", "-Command", script], { timeout: EXEC_TIMEOUT });
+    if (r.code !== 0) return { ok: false, message: (r.stderr || r.stdout || "").trim() || "复制图片失败" };
+    return { ok: true, message: "已复制图片" };
+  } catch (error) {
+    return { ok: false, message: errorMessage(error) };
+  }
+}
+
+/** Text files keep the original contract. Images additionally return a local
+ *  appHome-relative `image` path; raster files also return a content `stamp`. */
+export async function readText(root, rel, on = null, yieldControl = null) {
+  return isRaster(rel) || isSvg(rel) ? readImage(root, rel, on, yieldControl) : readTextOnly(root, rel, on);
+}
+
+/** Refresh an SVG preview from the current editor text, including unsaved drafts. */
+export async function cacheSvg(rel, text, yieldControl = null) {
+  if (!isSvg(rel)) return { image: null, error: "Not an SVG file" };
+  try {
+    const cached = await writeImageCache(rel, await utf8BytesAsync(String(text ?? ""), yieldControl), yieldControl);
+    return { image: cached.path, error: null };
+  } catch (error) {
+    return { image: null, error: errorMessage(error) };
+  }
+}
+
 // 远程写文件：Herdr 的 writeTextFile 只支持本机，这里用 hc exec 在远程执行
 // PowerShell / sh，把文本 base64 分块写入临时文件，成功后原子替换原文件。
 // Windows 命令行上限约 32767 字符，每块 12 KB 原文（base64 约 16 KB）留足余量。
@@ -262,6 +427,23 @@ function utf8Bytes(text) {
   const bytes = [];
   const s = String(text ?? "");
   for (let i = 0; i < s.length; i++) {
+    const code = s.codePointAt(i);
+    if (code > 0xffff) i += 1;
+    if (code < 0x80) bytes.push(code);
+    else if (code < 0x800) bytes.push(0xc0 | (code >> 6), 0x80 | (code & 63));
+    else if (code < 0x10000) bytes.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 63), 0x80 | (code & 63));
+    else bytes.push(0xf0 | (code >> 18), 0x80 | ((code >> 12) & 63), 0x80 | ((code >> 6) & 63), 0x80 | (code & 63));
+  }
+  return bytes;
+}
+
+// Image-cache conversion also needs to yield: a large SVG must not cancel its
+// own read task while building the byte array.
+async function utf8BytesAsync(text, yieldControl) {
+  const bytes = [];
+  const s = String(text ?? "");
+  for (let i = 0; i < s.length; i++) {
+    if (yieldControl && i > 0 && i % 65536 === 0) await yieldControl();
     const code = s.codePointAt(i);
     if (code > 0xffff) i += 1;
     if (code < 0x80) bytes.push(code);
@@ -327,14 +509,14 @@ async function remoteWrite(abs, text, on) {
 /** Save only when the disk still matches `expected`; never write on a mismatch.
  *  A rejected writeTextFile means the snapshot went stale, so it is a conflict.
  *  本机走 writeTextFile（原子）；远程走 hc exec 分块写临时文件再替换。 */
-export async function saveText(root, rel, text, expected, on = null) {
+export async function saveText(root, rel, text, expected, on = null, yieldControl = null) {
   if (typeof text !== "string") return { ok: false, reason: "error", message: "Nothing to save" };
   const abs = absPath(root, rel);
   if (!abs) return { ok: false, reason: "error", message: "No file" };
   const want = expected === undefined ? null : expected;
 
   try {
-    const current = await readText(root, rel, on);
+    const current = await readText(root, rel, on, yieldControl);
     if (current.error === MISSING) {
       // A missing file only matches a new-file snapshot (expected null).
       if (want !== null) return { ok: false, reason: "conflict", message: "The file changed on disk" };

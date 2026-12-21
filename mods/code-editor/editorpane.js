@@ -1,9 +1,9 @@
 // 编辑区：EditorState 的唯一创建点 + 编辑器、冲突条、底部状态行的渲染。
 // 注意：d.ts 与 files/main.js 都表明 Editor/EditorState 属于 gpui-base，gpui-kit 不导出它们。
-import { div, svg } from "gpui-kit";
+import { div, image as imageElement, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, Input, TextView } from "gpui-base";
 import { theme, settings } from "herdr";
-import { isMarkdown, langFor } from "./pure.js";
+import { containRect, inRect, isMarkdown, isRaster, langFor } from "./pure.js";
 import { normalizeMode, previewTextOf } from "./mdpreview.js";
 
 // 语法配色对齐 VS Code Dark+ 的角色分配，颜色取自当前主题的 ANSI 调色板：
@@ -43,7 +43,7 @@ export function createEditor(text, rel) {
     value: text,
     font_family: font.font_family,
     font_size: font.font_size,
-    readonly: false,
+    readonly: isRaster(rel),
     line_numbers: true,
     folding: true,
     // markdown 默认按窗口宽度换行，其他文件保持横向滚动。
@@ -78,7 +78,7 @@ function modeButton(id, label, active, mode, ctx, t, k) {
 }
 
 // 文件标题栏：所有文件都显示（左侧路径）；有未保存改动时右侧出现保存图标；
-// markdown 额外带「源码 / 预览」分段。始终挂载、id 固定，避免条件插入导致相邻 Editor 的位置配对变化。
+// Markdown 和图片额外带「源码 / 预览」分段。始终挂载、id 固定，避免条件插入导致相邻 Editor 的位置配对变化。
 // k 是分栏后缀：同一窗口并排多个编辑区时，各分栏的元素 id 必须互不相同。
 function saveButton(ctx, t, k) {
   return div().id(`ce-save-file${k}`).h(22).px(7).flex().flex_none().items_center().gap(4).rounded(5).cursor_pointer()
@@ -90,7 +90,7 @@ function saveButton(ctx, t, k) {
 }
 
 function fileBar(ctx, t, mode, k) {
-  const markdown = Boolean(ctx.markdown);
+  const previewable = Boolean(ctx.markdown || ctx.image);
   return h_flex().id(`ce-md-bar${k}`).h(30).flex_none().px(8).items_center().gap(8)
     .border_b(1).border_color(t.border)
     .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(ctx.rel ?? ""))
@@ -98,7 +98,7 @@ function fileBar(ctx, t, mode, k) {
     .when(Boolean(ctx.remote), el => el.child(div().flex_none().h(18).px(6).flex().items_center().rounded(4)
       .bg(t.raised).text_size(10.5).text_color(t.dim).child("远端")))
     .when(Boolean(ctx.dirty), el => el.child(saveButton(ctx, t, k)))
-    .when(markdown, el => el.child(h_flex().id(`ce-mode-switch${k}`).flex_none().gap(2).items_center()
+    .when(previewable, el => el.child(h_flex().id(`ce-mode-switch${k}`).flex_none().gap(2).items_center()
       .child(modeButton("ce-mode-source", "源码", mode === "source", "source", ctx, t, k))
       .child(modeButton("ce-mode-preview", "预览", mode === "preview", "preview", ctx, t, k))));
 }
@@ -183,6 +183,53 @@ function previewView(ctx, text, t, k) {
   return view;
 }
 
+// 「查看大图」overlay：openOverlay 以 viewer 模式再开一个本 mod 实例（见 main.js init），
+// 这里画标题栏（缩放/适应/复制/关闭）+ 整幅图片；Esc / 点旁边由 Herdr 的 dialog 关闭。
+// 缩放是相对“适应窗口”的倍数，靠改图片尺寸实现（GPUI 没有 transform，旋转暂不支持）；
+// 放大后按住左键拖动平移，滚轮/触控板捏合缩放，双击在适应与 2× 之间切换，右键复制图片。
+export function renderImageViewer(ctx) {
+  const t = theme();
+  const zoom = Number(ctx.zoom) || 1;
+  const pan = ctx.pan ?? { x: 0, y: 0 };
+  const size = ctx.size ?? null;
+  // image() 只认像素尺寸（百分比 w/h 实测不放大），所以放大 = 图片区尺寸 × zoom。
+  const scaled = Boolean(size) && zoom !== 1;
+  const btn = (id, label, onPress) => div().id(id).flex_none().h(22).px(7).flex().items_center().rounded(4)
+    .text_size(12).text_color(t.muted).hover((s) => s.bg(t.hover)).child(label)
+    .on_mouse_down("left", (_event, ecx) => { ecx.stop_propagation(); onPress(ecx); });
+  return v_flex().id("ce-image-viewer").size_full().min_h(0)
+    .bg(t.background).text_color(t.foreground)
+    .child(h_flex().id("ce-image-viewer-bar").h(34).flex_none().px(10).gap(6).items_center()
+      .bg(t.chrome).border_b(1).border_color(t.border)
+      .child(div().flex_1().min_w(0).truncate().text_size(12).child(ctx.title ?? ""))
+      .when(Boolean(ctx.note), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(ctx.note)))
+      .child(btn("ce-image-viewer-out", "−", (ecx) => ctx.onZoomOut?.(ecx)))
+      .child(div().id("ce-image-viewer-pct").flex_none().min_w(38).text_size(11).text_color(t.dim).child(`${Math.round(zoom * 100)}%`))
+      .child(btn("ce-image-viewer-in", "+", (ecx) => ctx.onZoomIn?.(ecx)))
+      .child(btn("ce-image-viewer-fit", "适应", (ecx) => ctx.onFit?.(ecx)))
+      .child(btn("ce-image-viewer-copy", "复制", (ecx) => ctx.onCopy?.(ecx)))
+      .child(btn("ce-image-viewer-close", "✕", (ecx) => ctx.onClose?.())))
+    .child(v_flex().id("ce-image-viewer-body").flex_1().min_h(0).w_full().overflow_hidden().items_center().justify_center()
+      .on_size_change((sz, ecx) => ctx.onSize?.(sz, ecx))
+      .on_scroll_wheel((event, ecx) => ctx.onWheel?.(event, ecx))
+      .on_pinch((event, ecx) => ctx.onPinch?.(event, ecx))
+      .on_mouse_down("left", (event, ecx) => {
+        if (event.click_count === 2) ctx.onDoubleClick?.(ecx);
+        else ctx.onDragStart?.(event, ecx);
+      })
+      .on_mouse_move((event, ecx) => ctx.onDragMove?.(event, ecx))
+      .on_mouse_up("left", (_event, ecx) => ctx.onDragEnd?.(ecx))
+      .on_mouse_down("right", (_event, ecx) => { ecx.stop_propagation(); ctx.onCopy?.(ecx); })
+      .when(Boolean(ctx.image), el => el.child(imageElement(ctx.image)
+        // flex_none 必须有：否则图片作为 flex 子项会被 shrink 回容器宽度，w/h 再大也不生效。
+        .flex_none()
+        // 适应（zoom=1）按自然尺寸并限制在窗口内；放大用像素尺寸，去掉 max 才能溢出窗口。
+        .when(scaled, img => img.w(Math.round(size.width * zoom)).h(Math.round(size.height * zoom)))
+        .when(!scaled, img => img.max_w_full().max_h_full())
+        .when(Boolean(pan.x) || Boolean(pan.y), img => img.ml(pan.x).mt(pan.y))))
+      .when(!ctx.image, el => el.child(div().text_color(t.dim).child("图片不可用"))));
+}
+
 export function renderEditor(ctx) {
   const t = theme(), font = settings();
   const k = ctx.key != null ? `-${ctx.key}` : "";
@@ -190,18 +237,45 @@ export function renderEditor(ctx) {
   const message = ctx.status?.message || STATUS[kind] || "";
   const pos = `${ctx.line ?? "-"}:${ctx.column ?? "-"}`;
   const markdown = Boolean(ctx.markdown);
-  const mode = normalizeMode(ctx.mode, markdown);
-  // 切换模式不重建 EditorState（由 main.js 持有）；预览文本是编辑器里的最新内容。
+  const image = Boolean(ctx.image);
+  const mode = normalizeMode(ctx.mode, markdown || image);
+  // 切换模式不重建 EditorState（由 main.js 持有）；预览使用 main.js 准备好的文本或图片缓存。
   // 背景由外层容器提供：bare 时是布局里终端 pane 的卡片底色，非 bare 时是 code-editor 自己的实心底色。
-  const content = markdown && mode === "preview"
-    ? v_flex().id(`ce-md-preview${k}`).flex_1().min_h(0).w_full().overflow_y_scrollbar().p(16)
-      .text_color(t.foreground).text_size(13.5)
-      .child(previewView(ctx, previewTextOf(ctx.previewText), t, k))
-    : v_flex().id(`ce-editor-wrap${k}`).key_context("CodeEditor").flex_1().min_h(0)
-      .child(v_flex().id(`ce-editor-wrap-editor${k}`).key_context("Editor").flex_1().min_h(0)
-        .child(v_flex().id(`ce-editor-wrap-input${k}`).key_context("TextInput").flex_1().min_h(0)
-          .child(v_flex().id(`ce-editor-wrap-input2${k}`).key_context("Input").flex_1().min_h(0)
-            .child(Editor.new(ctx.state).id(`ce-editor${k}`).font_family(font.font_family).text_size(font.font_size).flex_1().min_h(0)))));
+  const editor = () => v_flex().id(`ce-editor-wrap${k}`).key_context("CodeEditor").flex_1().min_h(0)
+    .child(v_flex().id(`ce-editor-wrap-editor${k}`).key_context("Editor").flex_1().min_h(0)
+      .child(v_flex().id(`ce-editor-wrap-input${k}`).key_context("TextInput").flex_1().min_h(0)
+        .child(v_flex().id(`ce-editor-wrap-input2${k}`).key_context("Input").flex_1().min_h(0)
+          .child(Editor.new(ctx.state).id(`ce-editor${k}`).font_family(font.font_family).text_size(font.font_size).flex_1().min_h(0)))));
+  // 预览区的点击命中范围：图片按 contain 居中绘制，只有落在图片矩形内才打开大图。
+  // 尺寸未知（WebP 等）时 imageRect 为 null，退回整块区域，保证点击仍有效。
+  const pad = 16;
+  const inner = ctx.previewSize
+    ? { width: ctx.previewSize.width - pad * 2, height: ctx.previewSize.height - pad * 2 }
+    : null;
+  const imageRect = containRect(inner, ctx.imageSize);
+  const content = image && mode === "preview"
+    ? v_flex().id(`ce-image-preview${k}`).flex_1().min_h(0).w_full().overflow_hidden().items_center().justify_center().p(pad)
+      .on_size_change((size, ecx) => ctx.onPreviewSize?.(size, ecx))
+      .on_mouse_down("left", (event, ecx) => {
+        if (ctx.onOpenImage && inRect(imageRect, event.local_position, pad)) ctx.onOpenImage(ecx);
+      })
+      // 右键复制图片：同样只认图片矩形，并阻止冒泡到树的右键菜单。
+      .on_mouse_down("right", (event, ecx) => {
+        if (!ctx.onCopyImage || !inRect(imageRect, event.local_position, pad)) return;
+        ecx.stop_propagation();
+        ctx.onCopyImage(ecx);
+      })
+      .when(Boolean(ctx.imagePath), el => el.child(imageElement(ctx.imagePath).w_full().h_full()))
+      .when(!ctx.imagePath, el => el.child(div().text_color(t.dim).child(ctx.status?.message || "图片预览不可用")))
+    : image && isRaster(ctx.rel)
+      ? v_flex().id(`ce-image-source${k}`).flex_1().min_h(0).w_full().items_center().justify_center().p(24).gap(8)
+        .child(div().text_size(14).text_color(t.foreground).child("二进制图片，无文本源码"))
+        .child(div().text_size(12).text_color(t.dim).child("请切回「预览」查看图片；如需修改请使用外部图片工具。"))
+    : markdown && mode === "preview"
+      ? v_flex().id(`ce-md-preview${k}`).flex_1().min_h(0).w_full().overflow_y_scrollbar().p(16)
+        .text_color(t.foreground).text_size(13.5)
+        .child(previewView(ctx, previewTextOf(ctx.previewText), t, k))
+      : editor();
   // 查找浮层与编辑内容同层：stage 相对定位，浮层绝对定位在右上角，编辑器不再被查找条往下推。
   const stage = v_flex().id(`ce-editor-stage${k}`).relative().flex_1().min_h(0).w_full()
     .child(content)

@@ -34,7 +34,7 @@ function menuEntries(p) {
     try { cx.write_to_clipboard(String(p.rel ?? "")); } catch {}
     closeOverlay(props().overlay);
   } });
-  if (p.markdown) {
+  if (p.markdown || p.image) {
     const toPreview = p.mode !== "preview";
     out.push({ sep: true });
     out.push({ label: toPreview ? "打开预览" : "返回源码", enabled: true, run: bridge("mode", toPreview ? "preview" : "source") });

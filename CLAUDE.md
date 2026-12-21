@@ -51,7 +51,7 @@ cd herdr-setup-yue
 | `layouts/main-equalize.json` | 完整布局：侧栏、tabs-plus、pane-equalize header、代码编辑器 panel、win-toast |
 | `layouts/main-equalize-style-only.json` | 纯样式布局，不含代码编辑器 panel |
 | `mods/appearance/` | 外观设置面板（主题/背景/终端参数/布局尺寸/焦点跟随） |
-| `mods/code-editor/` | 右侧文件树 + 多页签编辑器 + Markdown 预览 + 链接跳转 |
+| `mods/code-editor/` | 右侧文件树 + 多页签编辑器 + Markdown / 图片预览 + 链接跳转 |
 | `mods/ce-tab-menu/` | 页签右键菜单（code-editor 必需） |
 | `mods/ce-tree-menu/` | 文件树右键菜单：新建/重命名/删除/剪切复制粘贴/终端/预览/搜索（code-editor 必需） |
 | `mods/pane-equalize/` | 克隆自内置 `pane`：自动均分、终端标题优先、焦点跟随鼠标 |
@@ -93,7 +93,7 @@ Windows 下把 `~` 换成 `$env:USERPROFILE`。仓库根目录也提供 `verify.
 - **`main-equalize` 的 pane header 必须指向 `pane-equalize`**；换回自带 `pane` 会失去自动均分和焦点跟随。
 - **code-editor 依赖 `ce-tab-menu` 与 `ce-tree-menu`**；缺前者时页签右键无反应，缺后者时文件树右键无反应，其余功能不受影响。远端 space 的读写方式、128 KB 上限、目录 watch 限制、链接跳转见 `mods/code-editor/README.md`。
 - **mod 写法**：不要在 `render` 里 `notify()`（切换 space 会冻结视图）；`cx` 不能跨回调保存；动画用 `.frames()` / `.loop()`，不要用定时器做动画；`checking()` 期间不要启动定时器或写文件。
-- **不要提交或手改运行时文件**：`shared.json`、`view.json`、`window.json`、`windows.json`、`seen.json`、`installed.json`、`update-notes*`、`layouts/.state/`、`frame/`、`*.sock`、`*.error`、`gpui-kit.d.ts`、`jsconfig.json`。
+- **不要提交或手改运行时文件**：`data/`（含 code-editor 图片缓存）、`shared.json`、`view.json`、`window.json`、`windows.json`、`seen.json`、`installed.json`、`update-notes*`、`layouts/.state/`、`frame/`、`*.sock`、`*.error`、`gpui-kit.d.ts`、`jsconfig.json`。
 - **背景图不入库**：布局用 `backgrounds/wallpaper.jpg` 占位；换图后要切走再切回布局才重新加载。
 - **`copy_on_select` 必须为 `false`**：本机固定关闭，安装后要确认（理由与现象见 `docs/install-guide.md` 6.5.6）；它只管 Herdr 自己的选区，Claude Code 等 TUI 的选中复制另见 `docs/current-setup.md`。
 - **平台差异**：`appearance` 的选图走 PowerShell（macOS/Linux 要改用 `cp`），`win-toast` 只在 Windows 有意义；细节见各 mod 的 `RECIPE.md`。

@@ -8,10 +8,10 @@ import {
   setShared, settings, shared, spaces, theme, watchFolder, window,
 } from "herdr";
 import * as io from "./io.js";
-import { cleanChildPath, dirsToRefresh, dropTarget, findIndexFrom, findMatches, fuzzyPositions, fuzzyScore, isMarkdown, lineOffset, matchRows, panelStateOf, panelStep, parentRel, rowAtOffset, sameEntries, toNative, toPosix, watchPathPosix } from "./pure.js";
+import { cleanChildPath, defaultFileMode, dirsToRefresh, dropTarget, findIndexFrom, findMatches, fuzzyPositions, fuzzyScore, isImage, isMarkdown, isRaster, isSvg, lineOffset, matchRows, panelStateOf, panelStep, parentRel, rowAtOffset, sameEntries, toNative, toPosix, watchPathPosix } from "./pure.js";
 import { renderTree, rowIndex, visibleRows } from "./tree.js";
 import { renderTabs } from "./tabs.js";
-import { createEditor, renderEditor } from "./editorpane.js";
+import { createEditor, renderEditor, renderImageViewer } from "./editorpane.js";
 import { handleLink } from "./link.js";
 
 const STATE_KEY = "code-editor.state";
@@ -154,6 +154,26 @@ function findLayoutNode(node, id) {
 export default class CodeEditor extends View {
   init(_props, cx) {
     this.handle = cx.focus_handle();
+    // openOverlay 会再开一个本 mod 实例来显示大图：这个实例只画 viewer，
+    // 不初始化文件树、watch、轮询和状态持久化，避免与侧栏实例互相干扰。
+    const viewerProps = props();
+    if (viewerProps?.viewer === "image") {
+      this.viewer = {
+        image: String(viewerProps.image ?? ""),
+        rel: String(viewerProps.rel ?? ""),
+        overlay: viewerProps.overlay ?? null,
+        // zoom=1 表示适应窗口；pan 是像素偏移，size 是图片区尺寸（on_size_change 更新）。
+        zoom: 1,
+        pan: { x: 0, y: 0 },
+        size: null,
+        drag: null,
+        note: "",
+      };
+      return;
+    }
+    // init 的 cx 是 AsyncContext，当前视图存活期间可用。大图解码/哈希分块让出
+    // 执行权，避免 Herdr 取消任务后 Promise 永久 pending。
+    this.yieldControl = () => cx.sleep(0);
     // 文件树的滚动位置：定位到某行时用它滚动过去。
     this.treeScroll = ScrollHandle.new();
     const saved = this.loadState();
@@ -187,6 +207,12 @@ export default class CodeEditor extends View {
     try { this.linkTestSeen = Number(shared("code-editor.linktest.run")?.at) || 0; } catch { this.linkTestSeen = 0; }
     this.expected = new Map();
     this.diskTexts = new Map();
+    // 图片预览路径与位图内容戳按文件路径索引；缓存本体在 io.js 的 appHome data 目录。
+    this.images = new Map();
+    this.imageStamps = new Map();
+    // 图片像素尺寸（限定点击命中区）与各分栏预览区的实际尺寸（contain 计算用）。
+    this.imageSizes = new Map();
+    this.previewSizes = new Map();
     this.cursors = new Map();
     this.conflicts = new Set();
     this.truncated = new Set();
@@ -324,10 +350,7 @@ export default class CodeEditor extends View {
     // 页签/文件树右键菜单的动作要立刻生效，用更短的轮询间隔。
     cx.timer.every(120, (cx) => { this.pollMenu(cx); this.pollTreeMenu(cx); });
     cx.timer.every(10000, (cx) => { this.pollOpenFiles(cx); });
-    cx.timer.after(150, () => {
-      if (this.editor) this.editor.focus();
-      else this.handle.focus();
-    });
+    cx.timer.after(150, () => { this.focusGroupEditor(this.activeGroupObj()); });
     if (props()?.selftest === true || props()?.selftest === "true") {
       try { setShared("code-editor.selftest.debug", { props: props(), at: Date.now() }); } catch {}
       cx.spawn(async () => { await this.selfTest(); });
@@ -354,7 +377,7 @@ export default class CodeEditor extends View {
           path: toPosix(t.path),
           line: t.line ?? null,
           column: t.column ?? null,
-          mode: t.mode === "preview" ? "preview" : "source",
+          mode: t.mode == null ? defaultFileMode(t.path) : (t.mode === "preview" ? "preview" : "source"),
         }))
       : [];
     const clampActive = (tabs, active) => tabs.length ? clamp(Number.isInteger(active) ? active : 0, 0, tabs.length - 1) : -1;
@@ -476,7 +499,9 @@ export default class CodeEditor extends View {
 
   focusGroupEditor(g) {
     if (g.id !== this.activeGroup) return;
-    if (g.editor) { try { g.editor.focus(); } catch {} }
+    const rel = g.editorRel ?? g.tabs[g.active]?.path ?? "";
+    const imagePreview = isImage(rel) && g.tabs[g.active]?.mode === "preview";
+    if (g.editor && !imagePreview && !isRaster(rel)) { try { g.editor.focus(); } catch {} }
     else { try { this.handle.focus(); } catch {} }
   }
 
@@ -490,8 +515,7 @@ export default class CodeEditor extends View {
       const next = this.groups[Math.min(Math.max(before, 0), this.groups.length - 1)];
       this.activeGroup = next.id;
       if (next.tabs.length && !next.editor) this.activateInGroup(next, next.active, cx);
-      if (next.editor) { try { next.editor.focus(); } catch {} }
-      else { try { this.handle.focus(); } catch {} }
+      this.focusGroupEditor(next);
     }
   }
 
@@ -500,6 +524,8 @@ export default class CodeEditor extends View {
     delete this.drafts[rel];
     this.expected.delete(rel);
     this.diskTexts.delete(rel);
+    this.images.delete(rel);
+    this.imageStamps.delete(rel);
     this.cursors.delete(rel);
     this.conflicts.delete(rel);
     this.truncated.delete(rel);
@@ -634,6 +660,8 @@ export default class CodeEditor extends View {
       activeGroup: Math.max(0, this.groups.findIndex((g) => g.id === this.activeGroup)),
       drafts: { ...this.drafts },
       diskTexts: new Map(this.diskTexts),
+      images: new Map(this.images),
+      imageStamps: new Map(this.imageStamps),
       cursors: new Map(this.cursors),
       loaded: this.rootLoaded,
       // 文件树的滚动偏移（px）：切回这个 space 时回到原来的位置。
@@ -671,6 +699,8 @@ export default class CodeEditor extends View {
     this.drafts = { ...snap.drafts };
     this.dirty = new Set(Object.keys(this.drafts));
     this.diskTexts = new Map(snap.diskTexts);
+    this.images = new Map(snap.images ?? []);
+    this.imageStamps = new Map(snap.imageStamps ?? []);
     this.cursors = new Map(snap.cursors);
     // 每个分组恢复自己的当前页签（已读过的文件直接用缓存文本立即显示，其余异步读盘）。
     for (const g of this.groups) {
@@ -703,6 +733,8 @@ export default class CodeEditor extends View {
     this.dirty.clear();
     this.expected.clear();
     this.diskTexts.clear();
+    this.images.clear();
+    this.imageStamps.clear();
     this.cursors.clear();
     this.conflicts.clear();
     this.truncated.clear();
@@ -866,7 +898,7 @@ export default class CodeEditor extends View {
   // 为分组 g 的当前页签创建 EditorState（会先释放 g 原有的编辑器）。
   createGroupEditor(g, rel, diskText) {
     this.releaseGroupEditor(g);
-    let text = this.drafts[rel] ?? diskText ?? "";
+    let text = isRaster(rel) ? "" : (this.drafts[rel] ?? diskText ?? "");
     if (text.length > MAX_DRAFT) {
       text = text.slice(0, MAX_DRAFT);
       this.truncated.add(rel);
@@ -905,6 +937,7 @@ export default class CodeEditor extends View {
   }
 
   onEditorChange(rel, editor, cx) {
+    if (isRaster(rel)) return;
     let value = null;
     try { value = editor.value(); } catch {}
     const g = this.groupByEditor(editor) ?? this.activeGroupObj();
@@ -943,6 +976,18 @@ export default class CodeEditor extends View {
       : { kind: this.dirty.has(rel) ? "dirty" : "clean" };
   }
 
+  // 统一落盘读取结果。位图的 expected 存内容戳，文本文件仍存正文，避免二进制比较退化。
+  applyRead(rel, read, forceExpected = false) {
+    this.diskTexts.set(rel, read.text);
+    if (read.stamp) this.imageStamps.set(rel, read.stamp);
+    else this.imageStamps.delete(rel);
+    if (read.image) this.images.set(rel, read.image);
+    else this.images.delete(rel);
+    if (read.size) this.imageSizes.set(rel, read.size);
+    else this.imageSizes.delete(rel);
+    if (forceExpected || !this.expected.has(rel)) this.expected.set(rel, read.stamp ?? read.text);
+  }
+
   // 恢复分组 g 当前页签的编辑器：有已读缓存直接同步建，否则异步读盘。
   restoreActiveInGroup(g, cx) {
     const rel = g.tabs[g.active]?.path ?? null;
@@ -950,21 +995,20 @@ export default class CodeEditor extends View {
     const disk = this.diskTexts.get(rel);
     if (disk !== undefined) {
       this.createGroupEditor(g, rel, disk);
-      if (!this.expected.has(rel)) this.expected.set(rel, disk);
+      if (!this.expected.has(rel)) this.expected.set(rel, this.imageStamps.get(rel) ?? disk);
       this.statusAfterLoad(g, rel);
       return;
     }
     const root = this.rootFor(rel);
     cx.spawn(async (scx) => {
-      const read = await io.readText(root, rel, this.on);
+      const read = await io.readText(root, rel, this.on, this.yieldControl);
       if (g.tabs[g.active]?.path !== rel) return;
       if (read.error) {
         g.status = { kind: "error", message: read.error };
         scx.notify();
         return;
       }
-      this.diskTexts.set(rel, read.text);
-      if (!this.expected.has(rel)) this.expected.set(rel, read.text);
+      this.applyRead(rel, read);
       this.createGroupEditor(g, rel, read.text);
       this.statusAfterLoad(g, rel);
       scx.notify();
@@ -981,6 +1025,7 @@ export default class CodeEditor extends View {
     const disk = this.diskTexts.get(rel);
     if (disk !== undefined) {
       this.createGroupEditor(g, rel, disk);
+      if (!this.expected.has(rel)) this.expected.set(rel, this.imageStamps.get(rel) ?? disk);
       this.statusAfterLoad(g, rel);
       this.persistState();
       this.focusGroupEditor(g);
@@ -989,15 +1034,14 @@ export default class CodeEditor extends View {
     }
     const root = this.rootFor(rel);
     cx.spawn(async (scx) => {
-      const read = await io.readText(root, rel, this.on);
+      const read = await io.readText(root, rel, this.on, this.yieldControl);
       if (g.tabs[g.active]?.path !== rel) return;
       if (read.error) {
         g.status = { kind: "error", message: read.error };
         scx.notify();
         return;
       }
-      this.diskTexts.set(rel, read.text);
-      if (!this.expected.has(rel)) this.expected.set(rel, read.text);
+      this.applyRead(rel, read);
       this.createGroupEditor(g, rel, read.text);
       this.statusAfterLoad(g, rel);
       this.persistState();
@@ -1014,7 +1058,7 @@ export default class CodeEditor extends View {
   selectTab(g, index, cx) {
     this.setActiveGroup(g.id, cx);
     if (index === g.active && g.editor) {
-      try { g.editor.focus(); } catch {}
+      this.focusGroupEditor(g);
       cx.notify();
       return;
     }
@@ -1039,7 +1083,7 @@ export default class CodeEditor extends View {
       return;
     }
     const root = this.rootFor(path);
-    const read = await io.readText(root, path, this.on);
+    const read = await io.readText(root, path, this.on, this.yieldControl);
     if (read.error) {
       this.status = { kind: "error", message: read.error };
       notify({ title: "无法打开文件", body: `${path}: ${read.error}`, level: "error" });
@@ -1055,19 +1099,46 @@ export default class CodeEditor extends View {
       return;
     }
     const g = this.activeGroupObj();
-    this.expected.set(path, read.text);
-    this.diskTexts.set(path, read.text);
-    g.tabs.push({ path, line: line ?? null, column: column ?? null, mode: "source" });
+    this.applyRead(path, read, true);
+    g.tabs.push({ path, line: line ?? null, column: column ?? null, mode: defaultFileMode(path) });
     g.active = g.tabs.length - 1;
     this.createGroupEditor(g, path, read.text);
     this.persistState();
     if (line != null) this.locate(line, column, g);
-    else if (g.editor) g.editor.focus();
+    else this.focusGroupEditor(g);
     cx.notify();
   }
 
+  // 预览里右键图片：把图片放进剪贴板，反馈走 toast（与大图窗口的复制一致）。
+  copyImageFor(rel, ecx) {
+    const image = this.images.get(rel);
+    if (!image) return;
+    ecx.spawn(async (scx) => {
+      const r = await io.copyImage(`${appHome()}/${image}`);
+      try { notify({ title: r.ok ? "已复制图片" : "复制图片失败", body: r.ok ? (rel || image) : r.message, level: r.ok ? "success" : "error" }); } catch {}
+      scx.notify();
+    });
+  }
+
+  // 点预览图：用 dialog 弹窗显示整幅图。overlay 是同一 mod 的 viewer 实例
+  // （init 里按 props().viewer 早退），关闭按钮走 viewer 自己的 closeOverlay。
+  openImageViewer(rel) {
+    const image = this.images.get(rel);
+    if (!image) return;
+    try { if (this.viewerOverlay) closeOverlay(this.viewerOverlay); } catch {}
+    try {
+      this.viewerOverlay = openOverlay({
+        mod: "code-editor",
+        kind: "dialog",
+        width: 0.85,
+        height: 0.8,
+        props: { viewer: "image", image, rel },
+      });
+    } catch { this.viewerOverlay = null; }
+  }
+
   locate(line, column, g = this.activeGroupObj()) {
-    if (!g.editor || line == null) return;
+    if (!g.editor || line == null || isRaster(g.editorRel)) return;
     const text = g.editor.value();
     let start = lineOffset(text, line);
     if (column != null && column > 0) {
@@ -1084,10 +1155,26 @@ export default class CodeEditor extends View {
     }
   }
 
+  async refreshSvgPreview(rel, text, cx) {
+    const hit = this.findTab(rel);
+    if (!isSvg(rel) || !hit || hit.g.tabs[hit.index]?.mode !== "preview") return;
+    const root = this.root;
+    const cached = await io.cacheSvg(rel, text, this.yieldControl);
+    if (this.root !== root) return;
+    const current = this.findTab(rel);
+    if (!current || current.g.tabs[current.index]?.mode !== "preview") return;
+    if (cached.error) current.g.status = { kind: "error", message: `预览刷新失败：${cached.error}` };
+    else {
+      this.images.set(rel, cached.image);
+      this.statusAfterLoad(current.g, rel);
+    }
+    cx.notify();
+  }
+
   async saveCurrent(cx) {
     const rel = this.activeRel();
     const editor = this.editor;
-    if (!rel || !editor) return;
+    if (!rel || !editor || isRaster(rel)) return;
     if (this.truncated.has(rel)) {
       this.status = { kind: "error", message: "文件过大，已截断，无法保存" };
       cx.notify();
@@ -1099,7 +1186,7 @@ export default class CodeEditor extends View {
     this.status = { kind: "saving" };
     cx.notify();
     const started = Date.now();
-    const saved = await io.saveText(this.rootFor(rel), rel, text, expected, this.on);
+    const saved = await io.saveText(this.rootFor(rel), rel, text, expected, this.on, this.yieldControl);
     if (saved.ok) {
       this.expected.set(rel, text);
       this.diskTexts.set(rel, text);
@@ -1108,8 +1195,9 @@ export default class CodeEditor extends View {
       this.conflicts.delete(rel);
       this.status = { kind: "clean" };
       this.persistState();
+      await this.refreshSvgPreview(rel, text, cx);
       if (Date.now() - started > 200) notify({ title: "已保存", body: rel, level: "success" });
-      if (this.editor) this.editor.focus();
+      this.focusGroupEditor(this.activeGroupObj());
     } else if (saved.reason === "conflict") {
       this.conflicts.add(rel);
       this.status = { kind: "conflict", message: "外部已修改，未保存；请选择重新加载或覆盖保存" };
@@ -1126,15 +1214,14 @@ export default class CodeEditor extends View {
       if (this.root && !this.loading) this.loadRoot(cx);
       return;
     }
-    const read = await io.readText(this.rootFor(rel), rel, this.on);
+    const read = await io.readText(this.rootFor(rel), rel, this.on, this.yieldControl);
     if (rel !== this.activeRel()) return;
     if (read.error) {
       this.status = { kind: "error", message: read.error };
       cx.notify();
       return;
     }
-    this.expected.set(rel, read.text);
-    this.diskTexts.set(rel, read.text);
+    this.applyRead(rel, read, true);
     delete this.drafts[rel];
     this.dirty.delete(rel);
     this.conflicts.delete(rel);
@@ -1142,15 +1229,15 @@ export default class CodeEditor extends View {
     this.createEditorFor(rel, read.text);
     this.status = { kind: "clean" };
     this.persistState();
-    if (this.editor) this.editor.focus();
+    this.focusGroupEditor(this.activeGroupObj());
     cx.notify();
   }
 
   async overwriteCurrent(cx) {
     const rel = this.activeRel();
     const editor = this.editor;
-    if (!rel || !editor) return;
-    const fresh = await io.readText(this.rootFor(rel), rel);
+    if (!rel || !editor || isRaster(rel)) return;
+    const fresh = await io.readText(this.rootFor(rel), rel, null, this.yieldControl);
     if (rel !== this.activeRel()) return;
     if (fresh.error) {
       this.status = { kind: "error", message: fresh.error };
@@ -1160,7 +1247,7 @@ export default class CodeEditor extends View {
     const text = editor.value();
     this.status = { kind: "saving" };
     cx.notify();
-    const saved = await io.saveText(this.rootFor(rel), rel, text, fresh.text, this.on);
+    const saved = await io.saveText(this.rootFor(rel), rel, text, fresh.text, this.on, this.yieldControl);
     if (saved.ok) {
       this.expected.set(rel, text);
       this.diskTexts.set(rel, text);
@@ -1169,7 +1256,8 @@ export default class CodeEditor extends View {
       this.conflicts.delete(rel);
       this.status = { kind: "clean" };
       this.persistState();
-      if (this.editor) this.editor.focus();
+      await this.refreshSvgPreview(rel, text, cx);
+      this.focusGroupEditor(this.activeGroupObj());
     } else if (saved.reason === "conflict") {
       this.conflicts.add(rel);
       this.status = { kind: "conflict", message: "文件仍被修改，请重新加载后再试" };
@@ -1300,22 +1388,32 @@ export default class CodeEditor extends View {
     this.closeManyInGroup(g, g.tabs.map((_, i) => i), cx, "closeAll", "全部关闭");
   }
 
-  // 页签的源码/预览模式（仅 markdown 有意义）。
+  // 页签的源码/预览模式：Markdown 与图片共用；SVG 切预览时用当前文本刷新缓存。
   setModeInGroup(g, index, mode, cx) {
     const tab = g.tabs[index];
-    if (!tab || !isMarkdown(tab.path)) return;
+    if (!tab || (!isMarkdown(tab.path) && !isImage(tab.path))) return;
     const next = mode === "preview" ? "preview" : "source";
     if ((tab.mode === "preview" ? "preview" : "source") === next) return;
+    if (isImage(tab.path) && this.find?.open) this.closeFind(cx, false);
     tab.mode = next;
     if (g.id === this.activeGroup && index === g.active) {
       if (next === "preview") {
         try { g.editor?.blur(); } catch {}
         this.handle.focus();
-      } else if (g.editor) {
-        try { g.editor.focus(); } catch {}
+      } else {
+        this.focusGroupEditor(g);
       }
     }
     this.persistState();
+    if (next === "preview" && isSvg(tab.path)) {
+      const text = g.editorRel === tab.path && g.editor
+        ? g.editor.value()
+        : (this.drafts[tab.path] ?? this.diskTexts.get(tab.path) ?? "");
+      g.status = { kind: this.dirty.has(tab.path) ? "dirty" : "clean", message: "正在生成预览…" };
+      cx.spawn(async (scx) => { await this.refreshSvgPreview(tab.path, text, scx); });
+    } else if (isImage(tab.path)) {
+      this.statusAfterLoad(g, tab.path);
+    }
     cx.notify();
   }
 
@@ -1334,7 +1432,7 @@ export default class CodeEditor extends View {
         kind: "popup",
         width: 252,
         // popup 默认高度只有 260px，菜单 10~11 项会裁切：按项数给出内容高度。
-        height: isMarkdown(tab.path) ? 400 : 360,
+        height: isMarkdown(tab.path) || isImage(tab.path) ? 400 : 360,
         props: {
           index,
           group: Math.max(0, this.groups.indexOf(g)),
@@ -1347,6 +1445,7 @@ export default class CodeEditor extends View {
           savedCount: saved,
           dirty: this.tabIsDirtyInGroup(g, index),
           markdown: isMarkdown(tab.path),
+          image: isImage(tab.path),
           mode: tab.mode === "preview" ? "preview" : "source",
           revealable: Boolean(this.root) && !isAbsolutePath(rel),
           canSplit: g.tabs.length > 1 || this.groups.length > 1,
@@ -1400,12 +1499,14 @@ export default class CodeEditor extends View {
     const openHit = this.findTab(path);
     const canSplit = openHit ? openHit.g.tabs.length > 1 : this.activeGroupObj().tabs.length > 0;
     const markdown = !entry.dir && isMarkdown(path);
-    const preview = markdown && tab?.mode === "preview";
+    const image = !entry.dir && isImage(path);
+    const previewable = markdown || image;
+    const preview = previewable && tab?.mode === "preview";
     // 根菜单：新建文件/文件夹、搜索、资源管理器、终端、粘贴、复制路径（8 行，远端少一行）；
-    // 普通节点：文件夹 12 行 / md 11 行 / 其它文件 10 行，远端少一行。
+    // 普通节点：文件夹 12 行 / 可预览文件 11 行 / 其它文件 10 行，远端少一行。
     const rows = isRoot
       ? (this.on != null ? 7 : 8)
-      : (entry.dir ? 12 : markdown ? 11 : 10) - (this.on != null ? 1 : 0);
+      : (entry.dir ? 12 : previewable ? 11 : 10) - (this.on != null ? 1 : 0);
     const seps = isRoot ? 4 : entry.dir ? 5 : 4;
     try {
       openOverlay({
@@ -1422,6 +1523,7 @@ export default class CodeEditor extends View {
           name: entry.name,
           dir: Boolean(entry.dir),
           markdown,
+          image,
           preview,
           remote: this.on != null,
           canPaste,
@@ -1583,7 +1685,7 @@ export default class CodeEditor extends View {
     const entries = new Map();
     for (const [key, value] of this.entries) entries.set(mapKey(key), value);
     this.entries = entries;
-    for (const map of [this.expected, this.diskTexts, this.cursors]) {
+    for (const map of [this.expected, this.diskTexts, this.images, this.imageStamps, this.cursors]) {
       const next = new Map();
       for (const [key, value] of map) next.set(mapKey(key), value);
       map.clear();
@@ -1649,7 +1751,7 @@ export default class CodeEditor extends View {
 
   // 树菜单「打开预览 / 返回源码」：没打开就先打开再切模式。
   async togglePreview(rel, cx) {
-    if (!isMarkdown(rel)) return;
+    if (!isMarkdown(rel) && !isImage(rel)) return;
     const hit = this.findTab(rel);
     if (hit) {
       const next = hit.g.tabs[hit.index]?.mode === "preview" ? "source" : "preview";
@@ -1925,19 +2027,19 @@ export default class CodeEditor extends View {
 
   async checkExternal(rel, cx) {
     const root = this.root;
-    const read = await io.readText(this.rootFor(rel), rel, this.on);
+    const read = await io.readText(this.rootFor(rel), rel, this.on, this.yieldControl);
     // 读盘期间切了工作区：结果属于旧空间，丢弃。
     if (this.root !== root) return;
     if (read.error) return;
     const expected = this.expected.get(rel);
+    const incoming = read.stamp ?? read.text;
     if (expected === undefined) {
-      this.expected.set(rel, read.text);
-      this.diskTexts.set(rel, read.text);
+      this.applyRead(rel, read);
       return;
     }
     // 已打开的编辑器所在的 group（同一文件只开在一个分组里）。
     const showing = this.groupShowing(rel);
-    if (read.text === expected) {
+    if (incoming === expected) {
       if (this.conflicts.delete(rel) && showing && showing.status.kind === "conflict") {
         showing.status = { kind: this.dirty.has(rel) ? "dirty" : "clean" };
         cx.notify();
@@ -1952,9 +2054,8 @@ export default class CodeEditor extends View {
       }
       return;
     }
-    const pos = showing && showing.editor ? lineColumn(showing.editor.value(), showing.editor.selected_range().start) : null;
-    this.expected.set(rel, read.text);
-    this.diskTexts.set(rel, read.text);
+    const pos = showing && showing.editor && !isRaster(rel) ? lineColumn(showing.editor.value(), showing.editor.selected_range().start) : null;
+    this.applyRead(rel, read, true);
     this.conflicts.delete(rel);
     if (showing) {
       this.createGroupEditor(showing, rel, read.text);
@@ -2245,8 +2346,7 @@ export default class CodeEditor extends View {
     this.quickOpen = false;
     try { this.quickInput?.blur(); } catch {}
     this.focusArea = "editor";
-    if (this.editor) this.editor.focus();
-    else this.handle.focus();
+    this.focusGroupEditor(this.activeGroupObj());
     cx.notify();
   }
 
@@ -2272,6 +2372,9 @@ export default class CodeEditor extends View {
   openFind(cx, withReplace = false) {
     const g = this.activeGroupObj();
     if (!g?.editor) return;
+    const activeTab = g.tabs[g.active];
+    const activeRel = g.editorRel ?? activeTab?.path ?? "";
+    if (isRaster(activeRel) || (isImage(activeRel) && activeTab?.mode === "preview")) return;
     if (this.quickOpen) {
       this.quickOpen = false;
       try { this.quickInput?.blur(); } catch {}
@@ -2336,9 +2439,7 @@ export default class CodeEditor extends View {
     try { this.findInput?.blur(); } catch {}
     try { this.replaceInput?.blur(); } catch {}
     if (refocus) {
-      const g = this.activeGroupObj();
-      if (g?.editor) { try { g.editor.focus(); } catch {} }
-      else { try { this.handle.focus(); } catch {} }
+      this.focusGroupEditor(this.activeGroupObj());
       this.focusArea = "editor";
     }
     if (cx) cx.notify();
@@ -2748,14 +2849,16 @@ export default class CodeEditor extends View {
       const error = g.status?.kind === "error";
       return this.empty(`ce-empty-loading${k}`, error ? g.status.message : "正在加载…", error ? t.ansi1 : t.dim);
     }
-    const pos = lineColumn(g.editor.value(), g.editor.selected_range().start);
     const rel = g.editorRel ?? g.tabs[g.active]?.path ?? "";
     const markdown = isMarkdown(rel);
+    const image = isImage(rel);
+    const raster = isRaster(rel);
     const tab = g.tabs[g.active];
-    const mode = markdown && tab?.mode === "preview" ? "preview" : "source";
+    const mode = (markdown || image) && tab?.mode === "preview" ? "preview" : "source";
+    const pos = raster || (image && mode === "preview") ? null : lineColumn(g.editor.value(), g.editor.selected_range().start);
     const previewText = markdown ? (g.editor ? g.editor.value() : this.diskTexts.get(rel) ?? "") : "";
     const f = this.find;
-    const findCtx = g.id === this.activeGroup && f.open && this.findInput ? {
+    const findCtx = !raster && !(image && mode === "preview") && g.id === this.activeGroup && f.open && this.findInput ? {
       open: true,
       replaceOpen: f.replaceOpen,
       input: f.input,
@@ -2792,12 +2895,24 @@ export default class CodeEditor extends View {
       line: pos?.line ?? null,
       column: pos?.column ?? null,
       markdown,
+      image,
+      imagePath: this.images.get(rel) ?? null,
       mode,
       previewText,
       remote: this.on != null,
       find: findCtx,
       // 临时探针：编辑器外层元素是否还能收到按键（编辑器吞键时这里不会有日志）。
       // 每个分栏里的按钮都先把它所在的分组设为 active group，再走原有按 active group 操作的方法。
+      onOpenImage: () => this.openImageViewer(rel),
+      onCopyImage: (ecx) => this.copyImageFor(rel, ecx),
+      imageSize: this.imageSizes.get(rel) ?? null,
+      previewSize: this.previewSizes.get(g.id) ?? null,
+      onPreviewSize: (size, ecx) => {
+        const prev = this.previewSizes.get(g.id);
+        if (prev && Math.abs(prev.width - size.width) <= 1 && Math.abs(prev.height - size.height) <= 1) return;
+        this.previewSizes.set(g.id, { width: size.width, height: size.height });
+        ecx.notify();
+      },
       onSetMode: (next, ecx) => { this.setActiveGroup(g.id, ecx); this.setModeInGroup(g, g.active, next, ecx); },
       onSave: (ecx) => { this.setActiveGroup(g.id, ecx); this.saveCurrent(ecx); },
       onReload: (ecx) => { this.setActiveGroup(g.id, ecx); this.reloadCurrent(ecx); },
@@ -2827,7 +2942,7 @@ export default class CodeEditor extends View {
         // 点进某个分栏（含其空白区/标题栏）即把它设为 active group，并把焦点交给它的编辑器。
         this.focusArea = "editor";
         if (this.activeGroup !== g.id) this.setActiveGroup(g.id, ecx);
-        if (g.editor) { try { g.editor.focus(); } catch {} }
+        this.focusGroupEditor(g);
       })
       .when(g.tabs.length > 0, (el) => el.child(renderTabs({
         key: g.id,
@@ -2938,6 +3053,60 @@ export default class CodeEditor extends View {
   }
 
   render(cx) {
+    if (this.viewer) {
+      const v = this.viewer;
+      // 缩放是相对“适应窗口”的倍数；改图片尺寸而不是 transform（GPUI 没有旋转/变换）。
+      const setZoom = (next, ecx) => { v.zoom = clamp(Math.round(next * 100) / 100, 0.25, 8); ecx.notify(); };
+      return renderImageViewer({
+        title: !v.rel ? "图片" : v.rel.includes("/") ? `${baseName(v.rel)}  ·  ${v.rel}` : v.rel,
+        image: v.image,
+        zoom: v.zoom,
+        pan: v.pan,
+        size: v.size,
+        note: v.note,
+        onZoomIn: (ecx) => setZoom(v.zoom * 1.25, ecx),
+        onZoomOut: (ecx) => setZoom(v.zoom / 1.25, ecx),
+        onFit: (ecx) => { v.zoom = 1; v.pan = { x: 0, y: 0 }; ecx.notify(); },
+        onWheel: (event, ecx) => {
+          // GPUI 的 delta.y 向上为正：向上滚放大、向下滚缩小。
+          const dy = Number(event.delta?.y) || 0;
+          if (dy) setZoom(v.zoom * (dy > 0 ? 1.1 : 0.9), ecx);
+        },
+        onPinch: (event, ecx) => {
+          const d = Number(event.delta) || 0;
+          if (d) setZoom(v.zoom * (1 + d), ecx);
+        },
+        onSize: (size, ecx) => {
+          if (v.size && Math.abs(v.size.width - size.width) <= 1 && Math.abs(v.size.height - size.height) <= 1) return;
+          v.size = { width: size.width, height: size.height };
+          ecx.notify();
+        },
+        onDoubleClick: (ecx) => {
+          if (v.zoom === 1) v.zoom = 2;
+          else { v.zoom = 1; v.pan = { x: 0, y: 0 }; }
+          ecx.notify();
+        },
+        onDragStart: (event) => { v.drag = { x: event.position.x, y: event.position.y, pan: { ...v.pan } }; },
+        onDragMove: (event, ecx) => {
+          if (!v.drag) return;
+          v.pan = { x: v.drag.pan.x + event.position.x - v.drag.x, y: v.drag.pan.y + event.position.y - v.drag.y };
+          ecx.notify();
+        },
+        onDragEnd: () => { v.drag = null; },
+        onCopy: (ecx) => {
+          v.note = "复制中…";
+          ecx.notify();
+          ecx.spawn(async (scx) => {
+            const r = await io.copyImage(`${appHome()}/${v.image}`);
+            v.note = r.message;
+            // 标题栏的 note 太小，复制结果再用 toast 说一次，右键后能立刻看到反馈。
+            try { notify({ title: r.ok ? "已复制图片" : "复制图片失败", body: r.ok ? (v.rel || v.image) : r.message, level: r.ok ? "success" : "error" }); } catch {}
+            scx.notify();
+          });
+        },
+        onClose: () => { try { closeOverlay(v.overlay); } catch {} },
+      });
+    }
     // render 阶段禁止调用 cx.notify()（Herdr 会拒绝整次重渲染）；refreshIfDue 由 400ms
     // 定时器驱动（与内置 files mod 相同），不在这里调用。
     if (checking()) {

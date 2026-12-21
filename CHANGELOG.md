@@ -3,6 +3,16 @@
 > 本文件只在准备提交、发布到 GitHub 前更新，不随日常开发逐条追加。
 > 格式：`## vX.Y.Z — YYYY-MM-DD`，条目用中文，版本按从新到旧排列。
 
+## v0.1.15 — 2026-12-21
+
+- `code-editor`：图片预览。png / jpg / jpeg / gif / webp / bmp / svg 新打开时默认预览，标题栏与页签/文件树右键菜单都可切「源码 / 预览」；SVG 源码是可编辑 XML，切预览使用当前内容（含草稿），位图不进文本编辑器、只显示二进制说明。图片先写入 appHome 的内容寻址缓存再交给 `image()`（它只接受 appHome 相对路径）。
+- `code-editor`：点击图片本身弹出大图窗口（点留白不触发）：`±` / 滚轮 / 触控板捏合缩放（上限 800%）、放大后拖动平移、双击在适应与 2× 间切换、右键或「复制」把图片放进剪贴板；预览里右键图片同样可复制。绑定逻辑挂在预览容器上并用图片矩形判定命中（直接挂在 `image()` 元素上的 handler 实测不触发）。
+- `code-editor`：修复大图点击后「没报错也没反应」。根因是 Herdr 会取消约 500 ms 未让出执行权的 spawn 任务，且取消后 Promise 永远 pending；base64 解码、内容哈希和 SVG UTF-8 转换改为分块执行 `AsyncContext.sleep(0)`（间隔 64K），微任务不能让出。
+- `code-editor`：大图读取走 Windows PowerShell 快路径，一次完成大小检查、SHA256 与缓存写入，1.49 MB PNG 从约 3.1 s 降到约 0.5 s；其它平台与远端仍回传 base64，失败自动回退。图片像素尺寸随读取结果返回（PNG/GIF/BMP/JPEG/WebP 文件头、SVG 根标签），用于限定点击命中区。
+- `code-editor`：链接跳转的相对路径先按终端 cwd 解析，首选不存在时再依次尝试当前工作区根目录与当前 Markdown 文档目录；`io.pathKind` 在 home 外用 hc exec 判断，E:/ 工作区也不会再把相对路径拼错。
+- 文档：README、`mods/code-editor/README.md`、`RECIPE.md`、`docs/install-guide.md`、`docs/current-setup.md`、`docs/updating.md`、AGENTS/CLAUDE 同步图片预览、大图交互、任务让出预算与读取路径；`docs/install-guide.md` 补充「主题数量与设置面板」：Herdr 0.1.21 的 Look 页对每个主题调用一次 `layouts()`，`themes/` 顶层超过约 20 个文件会让整页渲染被中断，处理方式与排错项一并记录。
+- 测试：新增图片头部/ SVG 尺寸解析、`containRect` / `inRect`、分块解码与哈希让出等用例（共 225 项）。
+
 ## v0.1.14 — 2026-12-20
 
 - `code-editor`：文件树与打开的文件实时刷新。修复 Windows 上 `watchFolder` 返回 `\\?\` 长路径（网络共享为 `\\?\UNC\`）导致路径永远匹配不上——之前连「外部修改已打开文件」也不会刷新。事件到达后只重列受影响的已加载目录（根 + 已展开的子目录），内容未变化时（`sameEntries`）不重绘，保存文件不闪树、不丢滚动位置；删除文件夹后自动清理展开缓存；git 标记跟随刷新（至多 3 秒一次）。

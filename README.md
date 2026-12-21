@@ -10,7 +10,7 @@ Yue（GitHub: [@Dec27-Lee](https://github.com/Dec27-Lee)）的 Herdr 个人配�
 - **完整布局 `main-equalize`**：侧栏、tabs-plus 文件树按钮、等宽 pane 卡片、终端标题 header、焦点跟随鼠标、代码编辑器侧栏、Windows 通知。
 - **纯样式布局 `main-equalize-style-only`**：同样的外观，不含代码编辑器侧栏。
 - **外观设置面板**：主题、背景图、三层透明度、终端参数、布局尺寸、焦点跟随开关。
-- **代码编辑器侧栏**：文件树、多页签、Markdown 预览、`Ctrl+点击 path:line` 跳转、git 标记、冲突检测保存。
+- **代码编辑器侧栏**：文件树、多页签、Markdown / 图片预览、`Ctrl+点击 path:line` 跳转、git 标记、冲突检测保存。
 - **主题 `vercel-soft`**：Vercel 风格深色皮肤。
 - **给 AI 读的说明**：`AGENTS.md`、`manifest.json`，以及每个 mod 的 `RECIPE.md`。
 

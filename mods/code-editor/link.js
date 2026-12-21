@@ -1,7 +1,8 @@
 // 终端里的 Ctrl-点击：把文件链接变成 code-editor 的打开请求。
 // 本文件在 `herdr-app check` 下也会被载入，所以顶层只定义纯函数，不产生任何副作用。
-import * as fs from "fs/promises";
-import { layout, openOverlay, run, setShared } from "herdr";
+import { layout, openOverlay, run, setShared, shared } from "herdr";
+import { pathKind } from "./io.js";
+import { isMarkdown, resolveLinkPath } from "./pure.js";
 
 const WRAP_PAIRS = { "(": ")", "[": "]", "{": "}", '"': '"', "'": "'" };
 
@@ -78,18 +79,39 @@ function toAbsolute(cwd, rawPath) {
   return normalizePath(`${cwd.replace(/\\/g, "/")}/${p}`);
 }
 
-// 目录交回上层（由树展开处理）；读不到时按文件处理，让编辑器显示读取错误。
-async function isDirectory(path) {
+function directoryOf(path) {
+  const p = normalizePath(String(path ?? ""));
+  const at = p.lastIndexOf("/");
+  if (at < 0) return "";
+  return at === 0 ? "/" : p.slice(0, at);
+}
+
+// 只有相同 space / 机器才允许回退到编辑器上下文，避免把另一工作区的同名文件打开。
+function editorLinkContext(source) {
   try {
-    const st = await fs.stat(path);
-    return typeof st?.isDirectory === "function" && st.isDirectory();
+    const state = shared("code-editor.state");
+    if (!state || typeof state !== "object") return {};
+    if ((state.on ?? null) !== (source?.machine ?? null)) return {};
+    if (source?.space && state.space && source.space !== state.space) return {};
+    const root = typeof state.root === "string" && state.root ? state.root : null;
+    const gi = Number.isInteger(state.activeGroup) ? state.activeGroup : 0;
+    const group = Array.isArray(state.groups) ? state.groups[gi] : null;
+    const ai = Number.isInteger(group?.active) ? group.active : 0;
+    const tab = Array.isArray(group?.tabs) ? group.tabs[ai] : null;
+    let documentDir = null;
+    if (tab && isMarkdown(tab.path)) {
+      const doc = isAbsolutePath(tab.path) ? tab.path : (root ? toAbsolute(root, tab.path) : null);
+      if (doc) documentDir = directoryOf(doc);
+    }
+    return { root, documentDir };
   } catch {
-    return false;
+    return {};
   }
 }
 
-// §8.7：绝对路径直接用；相对路径拼 cwd；path 为 null 时回退到 raw。
-async function resolveClick(cwd, link) {
+// §8.7：绝对路径直接用；相对路径先拼 cwd。首选路径不存在时，再按当前
+// 工作区根目录、当前 Markdown 文档目录尝试；都不存在才保留首选路径报错。
+async function resolveClick(cwd, link, context = {}, on = null) {
   let rawPath;
   let line;
   let column;
@@ -105,10 +127,12 @@ async function resolveClick(cwd, link) {
     column = link.column ?? parsed.column;
   }
   if (!rawPath) return null;
-  const abs = toAbsolute(cwd, rawPath);
-  if (!abs) return null;
-  if (await isDirectory(abs)) return null;
-  return { abs, line: line ?? null, column: column ?? null };
+  const bases = isAbsolutePath(rawPath)
+    ? [null]
+    : [...new Set([cwd, context.root, context.documentDir].filter(Boolean))];
+  const candidates = bases.map((base) => toAbsolute(base, rawPath)).filter(Boolean);
+  const abs = await resolveLinkPath(candidates, (candidate) => pathKind(candidate, on));
+  return abs ? { abs, line: line ?? null, column: column ?? null } : null;
 }
 
 // 在布局树里找到本 mod 的 block，以及它所在的 stack 与祖先 id。
@@ -157,7 +181,8 @@ function present() {
 
 export async function handleLink(click) {
   if (click?.link?.kind !== "file") return "pass";
-  const target = await resolveClick(click.source?.cwd ?? null, click.link);
+  const source = click.source ?? {};
+  const target = await resolveClick(source.cwd ?? null, click.link, editorLinkContext(source), source.machine ?? null);
   if (!target) return "pass";
   setShared("code-editor.request", {
     path: target.abs,

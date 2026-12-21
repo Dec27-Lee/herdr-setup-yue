@@ -46,6 +46,222 @@ export function isMarkdown(rel) {
   return base.endsWith(".md") || base.endsWith(".markdown") || base.endsWith(".mdx");
 }
 
+const RASTER_IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "gif", "webp", "bmp"]);
+
+/** Lowercase image extension, or "" for a non-image path. */
+export function imageExtension(rel) {
+  const name = String(rel ?? "");
+  const base = name.slice(name.lastIndexOf("/") + 1).toLowerCase();
+  const dot = base.lastIndexOf(".");
+  return dot > 0 ? base.slice(dot + 1) : "";
+}
+
+/** "svg" for vector source with a text editor, "raster" for binary images. */
+export function imageKind(rel) {
+  const ext = imageExtension(rel);
+  if (ext === "svg") return "svg";
+  return RASTER_IMAGE_EXTENSIONS.has(ext) ? "raster" : null;
+}
+
+export function isImage(rel) {
+  return imageKind(rel) !== null;
+}
+
+export function isRaster(rel) {
+  return imageKind(rel) === "raster";
+}
+
+export function isSvg(rel) {
+  return imageKind(rel) === "svg";
+}
+
+/** Images open in preview by default; every other file keeps the source default. */
+export function defaultFileMode(rel) {
+  return isImage(rel) ? "preview" : "source";
+}
+
+// Herdr cancels a spawn task after roughly 500 ms without a host yield, and a
+// cancelled task's promise stays pending forever. Keep each synchronous chunk
+// well below that budget; callers provide AsyncContext.sleep(0) as yieldControl.
+// 64K units is ~85 ms on this machine (1.5 MB image ≈ 2.6 s of decode+hash), so
+// there is ~6× headroom. Smaller chunks only add sleep(0) round-trips: at 16K
+// a 1.5 MB image spent seconds in yields alone.
+const YIELD_EVERY = 65536;
+
+/** Stable content key for the local image cache: length plus two independent
+ *  32-bit hashes. This avoids relying on mtime, which remote files may lack. */
+export async function hashBytes(bytes, yieldControl = null) {
+  const data = bytes ?? [];
+  const length = Number(data.length) || 0;
+  let fnv = 0x811c9dc5;
+  let djb = 5381;
+  for (let i = 0; i < length; i++) {
+    if (yieldControl && i > 0 && i % YIELD_EVERY === 0) await yieldControl();
+    const value = Number(data[i]) & 0xff;
+    fnv = Math.imul(fnv ^ value, 0x01000193) >>> 0;
+    djb = (Math.imul(djb, 33) ^ value) >>> 0;
+  }
+  const hex = (value) => value.toString(16).padStart(8, "0");
+  return `${length.toString(16)}-${hex(fnv)}-${hex(djb)}`;
+}
+
+/** Content-addressed cache basename; the extension helps the host image loader. */
+export function imageCacheName(rel, stamp) {
+  const safe = String(stamp ?? "image").replace(/[^A-Za-z0-9_-]/g, "_");
+  return `${safe}.${imageExtension(rel) || "img"}`;
+}
+
+const be16 = (b, i) => ((b[i] << 8) | b[i + 1]) >>> 0;
+const be32 = (b, i) => ((b[i] << 24) | (b[i + 1] << 16) | (b[i + 2] << 8) | b[i + 3]) >>> 0;
+const le16 = (b, i) => (b[i] | (b[i + 1] << 8)) >>> 0;
+const le24 = (b, i) => (b[i] | (b[i + 1] << 8) | (b[i + 2] << 16)) >>> 0;
+const le32 = (b, i) => (b[i] | (b[i + 1] << 8) | (b[i + 2] << 16) | (b[i + 3] << 24)) >>> 0;
+const asciiAt = (b, i, s) => {
+  for (let n = 0; n < s.length; n++) if (b[i + n] !== s.charCodeAt(n)) return false;
+  return true;
+};
+
+/** Pixel width/height from a raster header (png/gif/bmp/jpeg/webp), or null.
+ *  Used to place the click target over the picture itself; unknown formats can
+ *  simply omit it and the caller falls back to the whole preview area. */
+export function imageHeaderSize(bytes, rel = "") {
+  const b = bytes ?? [];
+  const len = Number(b.length) || 0;
+  if (len < 10) return null;
+  const ext = imageExtension(rel);
+  try {
+    if (ext === "png" && len >= 24 && asciiAt(b, 1, "PNG")) {
+      return { width: be32(b, 16), height: be32(b, 20) };
+    }
+    if (ext === "gif" && asciiAt(b, 0, "GIF8")) {
+      return { width: le16(b, 6), height: le16(b, 8) };
+    }
+    if (ext === "bmp" && asciiAt(b, 0, "BM") && len >= 26) {
+      return { width: Math.abs(le32(b, 18)), height: Math.abs(le32(b, 22)) };
+    }
+    if (ext === "webp" && asciiAt(b, 0, "RIFF") && asciiAt(b, 8, "WEBP") && len >= 30) {
+      if (asciiAt(b, 12, "VP8X")) {
+        return { width: le24(b, 24) + 1, height: le24(b, 27) + 1 };
+      }
+      if (asciiAt(b, 12, "VP8L") && len >= 25) {
+        // 14-bit (width-1), 14-bit (height-1), then 1 bit alpha + 2 bit version.
+        const bits = le32(b, 21);
+        return { width: (bits & 0x3fff) + 1, height: ((bits >> 14) & 0x3fff) + 1 };
+      }
+      if (asciiAt(b, 12, "VP8 ") && len >= 30) {
+        return { width: le16(b, 26) & 0x3fff, height: le16(b, 28) & 0x3fff };
+      }
+      return null;
+    }
+    if (ext === "jpg" || ext === "jpeg") {
+      if (!(b[0] === 0xff && b[1] === 0xd8)) return null;
+      let i = 2;
+      while (i + 9 < len) {
+        if (b[i] !== 0xff) { i += 1; continue; }
+        const marker = b[i + 1];
+        if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) { i += 2; continue; }
+        const size = be16(b, i + 2);
+        if (size < 2) return null;
+        // SOF0-SOF15 carry the frame size, except the DHT/JPG/DAC markers.
+        if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+          return { width: be16(b, i + 7), height: be16(b, i + 5) };
+        }
+        i += 2 + size;
+      }
+      return null;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/** Width/height declared by an SVG's root tag (attributes first, then viewBox). */
+export function svgSize(text) {
+  const s = String(text ?? "");
+  const root = /<svg\b[^>]*>/i.exec(s);
+  if (!root) return null;
+  const tag = root[0];
+  const dim = (name) => {
+    const m = new RegExp(`\\b${name}\\s*=\\s*["']\\s*([0-9.]+)`, "i").exec(tag);
+    const n = m ? Number(m[1]) : NaN;
+    return Number.isFinite(n) && n > 0 ? n : null;
+  };
+  const width = dim("width"), height = dim("height");
+  if (width && height) return { width, height };
+  const view = /\bviewBox\s*=\s*["']\s*[-0-9.]+[\s,]+[-0-9.]+[\s,]+([0-9.]+)[\s,]+([0-9.]+)/i.exec(tag);
+  if (view) {
+    const w = Number(view[1]), h = Number(view[2]);
+    if (w > 0 && h > 0) return { width: w, height: h };
+  }
+  return null;
+}
+
+/** Whether a click (element-local, minus the container's padding) lands on the
+ *  drawn image. Unknown rect or position means allow: a picture whose size we
+ *  could not read must stay clickable rather than silently do nothing. */
+export function inRect(rect, point, pad = 0) {
+  if (!rect || !point) return true;
+  const x = Number(point.x) - pad, y = Number(point.y) - pad;
+  return x >= rect.x && x <= rect.x + rect.width && y >= rect.y && y <= rect.y + rect.height;
+}
+
+/** Where an image is actually drawn inside a box: scaled to fit (either axis),
+ *  centered. Null when a size is unknown, so the caller can keep the old
+ *  "whole area" behaviour instead of making the picture unclickable. */
+export function containRect(container, image) {
+  const cw = Number(container?.width) || 0, ch = Number(container?.height) || 0;
+  const iw = Number(image?.width) || 0, ih = Number(image?.height) || 0;
+  if (cw <= 0 || ch <= 0 || iw <= 0 || ih <= 0) return null;
+  const scale = Math.min(cw / iw, ch / ih);
+  const width = iw * scale, height = ih * scale;
+  return { x: (cw - width) / 2, y: (ch - height) / 2, width, height };
+}
+
+/** Resolve a clicked path against ordered candidates. The first existing file
+ *  wins; if none exists, preserve the first candidate for the caller's error
+ *  message. Any directory sends the click back to the caller's directory flow. */
+export async function resolveLinkPath(candidates, kindOf) {
+  let first = null;
+  let directory = false;
+  for (const abs of candidates) {
+    if (!abs) continue;
+    if (!first) first = abs;
+    const kind = await kindOf(abs);
+    if (kind === "file") return abs;
+    if (kind === "directory") directory = true;
+  }
+  return directory ? null : first;
+}
+
+const BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const BASE64_REVERSE = new Int16Array(128).fill(-1);
+for (let i = 0; i < BASE64_ALPHABET.length; i++) BASE64_REVERSE[BASE64_ALPHABET.charCodeAt(i)] = i;
+
+/** Decode base64 in indexed chunks, yielding to Herdr between chunks so large
+ *  images do not have their task cancelled mid-promise. */
+export async function decodeBase64(text, yieldControl = null) {
+  const source = String(text ?? "");
+  const out = new Uint8Array(Math.floor(source.length * 3 / 4) + 3);
+  let buffer = 0, bits = 0, at = 0;
+  for (let i = 0; i < source.length; i++) {
+    if (yieldControl && i > 0 && i % YIELD_EVERY === 0) await yieldControl();
+    const code = source.charCodeAt(i);
+    if (code === 61) break; // '='
+    if (code === 32 || code === 9 || code === 10 || code === 13) continue;
+    const value = code < 128 ? BASE64_REVERSE[code] : -1;
+    if (value < 0) throw new Error("Invalid image data");
+    buffer = ((buffer << 6) | value) >>> 0;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      out[at++] = (buffer >>> bits) & 0xff;
+      buffer &= (1 << bits) - 1;
+    }
+  }
+  return out.slice(0, at);
+}
+
 /** UTF-16 offset of the start of a 1-based line. Out-of-range lines clamp to
  *  the start or end of the text. */
 export function lineOffset(text, line) {

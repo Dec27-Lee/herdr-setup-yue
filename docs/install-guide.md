@@ -719,10 +719,16 @@ const name = p.name || p.title
 
 **生成与验证**：
 
-1. 脚本输出目录指向 `~/.config/herdr-app/themes`（建议先输出到临时目录核对 JSON）。本机的 `themes/` 共 40 个文件 = 转换出的 37 套 + 自带的 `atom-one-dark` + 布局专属的 `win98` + 在用的 `vercel-soft`。
+1. 脚本输出目录指向 `~/.config/herdr-app/themes`（建议先输出到临时目录核对 JSON）。本机转换出 37 套，加上自带的 `atom-one-dark`、布局专属的 `win98` 和在用的 `vercel-soft` 共 40 个；装好后按下面的数量限制把不用的归档，顶层留 20 个左右。
 2. `herdr-app status` 看 `errors`；`herdr-app do app.theme --name "<主题名>"` 切换验证；再用 `app.theme --name "<原主题>"` 切回。
 
 **限制**：只影响 Herdr 界面和终端里的 ANSI 索引色；程序用 256 色/真彩色的部分不变。主题里所有颜色必须是 6 位 `#rrggbb`（不支持 alpha）。
+
+**主题数量与设置面板（0.1.21 实测）**：内置 Settings 的 Look 页会把每个主题画成一张色卡，并且对**每个主题**都调用一次 `layouts()`；顶层主题太多时，整页渲染会超过 Herdr 的 JS 执行预算，被 QuickJS 中断，面板弹出 `This view could not be re-rendered … interrupted`（只留错误条，或停在旧版本）。实测 `themes/` 顶层 20 个文件（加 4 个内置 preset 共 24 个主题）正常，25 个文件起开始报错，30/40 个必现。处理：
+
+- 把不用的主题移进子目录（如 `themes/archive/`）。`themes()` 只读顶层 `*.json`，子目录不计入；顶层保持 20 个左右即可。
+- 合并色系时同一色系留一个代表（如 Catppuccin 三个变体留一个、One Dark / atom-one-dark / One Dark Pro 留一个），需要时再把文件移回顶层。
+- 日常切主题用外观设置面板（`appearance` mod）。它自己 `readdir` 主题目录，不调用 `layouts()`，顶层 40 个也能正常打开。
 
 #### 6.5.4 背景图与外观设置面板
 
@@ -909,7 +915,7 @@ const name = p.name || p.title
 
 | 部件 | 作用 |
 |---|---|
-| `mods/code-editor/` | 侧栏本体：文件树、页签、编辑器、Markdown 预览、链接处理（`link.js`） |
+| `mods/code-editor/` | 侧栏本体：文件树、页签、编辑器、Markdown / 图片预览、链接处理（`link.js`） |
 | `mods/ce-tab-menu/` | 页签右键菜单（由 code-editor 以 popup 打开，**必需**） |
 | `mods/ce-tree-menu/` | 文件树右键菜单（由 code-editor 以 popup/dialog 打开，**必需**） |
 | `mods/tabs-plus/` | 克隆自内置 `tabs`，在 `+` 与窗口按钮组之间加了「📁 文件树」开关按钮 |
@@ -986,16 +992,19 @@ const name = p.name || p.title
 - **文件树跟谁走**：跟随当前聚焦终端的目录；焦点在侧栏里时保持不动。切换 space 时切到该 space 的目录，每个 space 独立缓存（树、展开状态、页签、草稿、已读内容），切回时 700ms 内恢复、后台静默刷新。
 - **状态存储**：`shared("code-editor.state")` + `localStorage` 镜像；重启恢复页签与草稿。工作区缓存是内存态，mod 重载即清空。
 - **git 标记**：M/A/D/U 显示在文件行右侧（只对 Git 仓库）。
-- **远程空间**：远端 space 的文件树、查看和保存都可用——列目录与 git 标记经 `hc exec --on <machine>` 在远程计算，读文件走 Herdr 远程通道；保存时把文本 base64 分块写入临时文件再原子替换（Herdr 的 `writeTextFile` 只支持本机）。远程保存上限 128 KB，每 12 KB 一次远程往返，文件越大越慢；远程目录不自动 watch，用工具栏「刷新」手动更新。本机文件 > 1 MiB 不打开，> 400KB 草稿会截断并禁止保存。
+- **远程空间**：远端 space 的文件树、查看和保存都可用——列目录与 git 标记经 `hc exec --on <machine>` 在远程计算，读文件走 Herdr 远程通道；保存时把文本 base64 分块写入临时文件再原子替换（Herdr 的 `writeTextFile` 只支持本机）。远程保存上限 128 KB，每 12 KB 一次远程往返，文件越大越慢；远程目录不自动 watch，用工具栏「刷新」手动更新。本机文本文件 > 1 MiB、图片 > 4 MiB 不打开，> 400KB 草稿会截断并禁止保存。
+- **图片缓存**：`image()` 只接受 appHome 相对路径，图片先写入运行时目录 `data/code-editor-images/` 的内容寻址缓存，不进仓库、不随 sync 同步；home 外及远端图片经 base64 命令读取（20 秒超时）。SVG 相对外链资源以缓存目录为基准，可能无法显示；复杂 SVG 和 GIF 动画以 Herdr 图片加载器为准。
 - **页签宽度固定**：选中、悬停、未保存点都不会改变页签尺寸，切换时不抖动。
 - **Markdown 预览**：用 Herdr 的 TextView 渲染，HTML 里的脚本不执行，样式跟随当前主题；预览的是编辑器里的最新内容（含未保存草稿）。
+- **图片预览**：png / jpg / jpeg / gif / webp / bmp / svg 新打开时默认预览，标题栏可切「源码 / 预览」；点击图片本身会弹出大图窗口（点留白不触发；dialog 内可缩放、拖动平移、右键复制，Esc、点外部或 ✕ 关闭）；预览里右键图片同样可以复制图片。SVG 源码是可编辑 XML，切预览使用当前内容（含草稿）；位图源码页仅显示二进制说明，不进入文本编辑器。图片居中自适应缩放，单张上限 4 MiB。
+- **链接跳转**：绝对路径直接打开；相对路径先按终端 cwd 解析，首选不存在时，在相同 space / 机器下依次尝试当前工作区根目录和当前 Markdown 文档目录。都不存在仍报首选路径，目录仍交回文件树，不会全盘搜索同名文件。
 
 **已知限制（换机/升级前必读）**：
 
 - `tabs-plus` 是 0.1.21 内置 `tabs` 的快照克隆，Herdr 升级不会更新它；升级后如果上游 tabs 有改动，需要重新克隆再补按钮。
 - 本机 home 目录走 `fs/promises` 直读；其它盘（如 E:）走 `hc exec`（8 秒超时 + 9 秒展开看门狗）。gpui-shell manifest 的 `capabilities.fs.read` 只接受 home/APPDATA 等受信根，不能授权其它盘。
 - 切换 space 会清空当前页签（按设计每个工作区一棵树，页签不跨 space）。
-- 页签右键菜单、Markdown 预览切换、树中定位依赖 `mods/ce-tab-menu`，文件树右键菜单依赖 `mods/ce-tree-menu`；升级或搬移时别只拷 code-editor。
+- 页签右键菜单、Markdown / 图片预览切换、树中定位依赖 `mods/ce-tab-menu`，文件树右键菜单依赖 `mods/ce-tree-menu`；升级或搬移时别只拷 code-editor。
 - 首次进入某个工作区要列一次目录（1–3 秒内），之后靠缓存秒切。
 
 **排错速查**：
@@ -1006,6 +1015,7 @@ const name = p.name || p.title
 | 树停在「Loading files…」 | 等 5 秒看门狗自动重试；仍不行点工具栏「重新加载」；检查 `herdr-app status` 的 errors |
 | 文件夹点了不展开 | 通常 8 秒内会显示「展开超时」提示，再点一次；若频繁出现，检查 `hc exec` 是否可用（`hc --version`） |
 | 点击全部无反应但树能显示 | 一般是 mod 渲染异常，`herdr-app status` 看 errors；或重载 mod（保存任一文件） |
+| 图片打不开或预览空白 | 确认扩展名属于 png/jpg/jpeg/gif/webp/bmp/svg 且文件不超过 4 MiB，并看 `herdr-app status` 的 errors；关闭 Herdr 后可删除 `data/code-editor-images/` 让缓存重建 |
 
 ---
 
@@ -1064,6 +1074,7 @@ tailscale ping <IP>
 | 中文乱码 | 旧版本编码问题 | 升级 Herdr；确认终端/文件使用 UTF-8 |
 | 主题报错 **not #rrggbb** | `background`/`selection` 用了 8 位带 alpha 的颜色 | 改成 6 位，如 `#101010` |
 | 主题不生效 | 主题缓存 | 换新文件名或重启 App；`herdr-app status` 看 errors |
+| 点左下角设置按钮后出现 **This view could not be re-rendered / interrupted** | `themes/` 顶层主题太多，Settings 的 Look 页渲染超过 JS 执行预算被中断 | 把不常用主题移到 `themes/` 子目录（如 `themes/archive/`），顶层保持 20 个左右；日常切主题用外观设置面板，见 §6.5.3 |
 | Windows 透明/磨砂无效 | 已知限制 issue #4402：Windows 终端 pane 透明受限 | 接受限制，改用实色背景 |
 | Windows 标准用户 core 起不来 | issue #6087 | 用管理员运行，或配置 `allow_unelevated_clients` |
 | 公司电脑更新失败 | TLS 代理/证书拦截，issue #6030 | 手动下载安装包；让 IT 放行 `releases.herdr.dev` |

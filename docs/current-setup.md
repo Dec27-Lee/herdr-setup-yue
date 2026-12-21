@@ -58,7 +58,7 @@
 | mod | 说明 |
 | --- | --- |
 | `appearance` | 外观设置面板；选图依赖 PowerShell |
-| `code-editor` | 文件树 + 多页签编辑器 + Markdown 预览 + 链接跳转 |
+| `code-editor` | 文件树 + 多页签编辑器 + Markdown / 图片预览 + 链接跳转 |
 | `ce-tab-menu` | 页签右键菜单（code-editor 必需） |
 | `ce-tree-menu` | 文件树右键菜单（code-editor 必需） |
 | `pane-equalize` | 自动均分、终端标题优先、焦点跟随（当前关闭） |
@@ -70,7 +70,7 @@
 - `~/.claude/keybindings.json`：Chat 上下文把 `alt+v`、`ctrl+l`、`ctrl+v` 都绑到 `chat:imagePaste`。Windows 上 Claude Code 图片粘贴默认是 `alt+v`，必须加 `ctrl+v` 才能在 Herdr 里用 `Ctrl+V` 粘本机图片（见安装指南 §6.5.7）。这是 Claude Code 用户配置，不属于 Herdr 仓库。
 
 - `backgrounds/` 下的壁纸。
-- 由 `dsh-opencode-palette` 转换出的另外 37 套主题。
+- `themes/` 顶层 16 套：`vercel-soft`、`win98`、`One Dark`、`卡布奇诺-Catppuccin`、`东京之夜-Tokyo Night`、`德古拉-Dracula`、`AMOLED`、`Flexoki`、`GitHub`、`Gruvbox`、`Monokai`、`opencode`、`Solarized`、`北极-Nord`、`常青森林-Everforest`、`大阪翡翠-Osaka Jade`；`dsh-opencode-palette` 转换出的其余 24 套按色系合并后归档在 `themes/archive/`（顶层主题过多会让设置面板渲染中断，见安装指南 §6.5.3）。
 - `mods/code-editor/VERIFY.md`（含本机路径）。
-- `shared.json`、`view.json`、`window.json`、`windows.json`、`seen.json`、`installed.json`、`update-notes*`、`layouts/.state/`、`frame/`。
+- `data/`（含 code-editor 图片缓存）、`shared.json`、`view.json`、`window.json`、`windows.json`、`seen.json`、`installed.json`、`update-notes*`、`layouts/.state/`、`frame/`。
 - Herdr 自动生成的 `gpui-kit.d.ts`、`jsconfig.json`。

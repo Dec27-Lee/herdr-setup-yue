@@ -91,7 +91,7 @@ function menuEntries(p) {
     out.push({ sep: true });
     out.push({ label: "在此文件夹中搜索文件…", run: () => send("search", p) });
   } else {
-    if (p.markdown) out.push({ label: p.preview ? "返回源码" : "打开预览", run: () => send("preview", p) });
+    if (p.markdown || p.image) out.push({ label: p.preview ? "返回源码" : "打开预览", run: () => send("preview", p) });
     out.push({ label: "在侧边打开", enabled: Boolean(p.canSplit), run: () => send("openSide", p) });
     out.push({ sep: true });
   }

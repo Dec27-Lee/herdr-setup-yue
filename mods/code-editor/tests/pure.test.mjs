@@ -1,6 +1,10 @@
 // Self-check for pure.js. Run from the mod folder:
 //   node tests/pure.test.mjs
-import { fuzzyScore, isMarkdown, langFor, lineOffset, toNative, toPosix } from "../pure.js";
+import {
+  containRect, decodeBase64, defaultFileMode, fuzzyScore, hashBytes, imageCacheName, imageHeaderSize,
+  imageKind, inRect, isImage, isMarkdown, isRaster, isSvg, langFor, lineOffset, resolveLinkPath, svgSize,
+  toNative, toPosix,
+} from "../pure.js";
 
 let count = 0;
 
@@ -89,6 +93,128 @@ ok(isMarkdown("src/page.mdx"), "isMarkdown mdx");
 ok(!isMarkdown("src/main.ts"), "isMarkdown rejects ts");
 ok(!isMarkdown("notes.md.txt"), "isMarkdown needs the extension at the end");
 ok(!isMarkdown("md"), "isMarkdown needs a dot");
+
+// Images: raster formats are binary, SVG keeps an XML source editor, and both
+// default to preview. Other files keep their existing source default.
+ok(isImage("assets/photo.PNG"), "isImage accepts png case-insensitively");
+ok(isImage("assets/photo.jpg"), "isImage accepts jpg");
+ok(isImage("assets/photo.jpeg"), "isImage accepts jpeg");
+ok(isImage("assets/animation.gif"), "isImage accepts gif");
+ok(isImage("assets/photo.webp"), "isImage accepts webp");
+ok(isImage("assets/photo.bmp"), "isImage accepts bmp");
+ok(isImage("assets/vector.svg"), "isImage accepts svg");
+ok(!isImage("assets/vector.svg.txt"), "isImage needs the final extension");
+ok(!isImage("README.md"), "isImage rejects markdown");
+eq(imageKind("assets/vector.svg"), "svg", "imageKind identifies svg");
+eq(imageKind("assets/photo.png"), "raster", "imageKind identifies raster");
+ok(isRaster("assets/photo.png"), "isRaster accepts png");
+ok(!isRaster("assets/vector.svg"), "isRaster rejects svg");
+ok(isSvg("assets/vector.SVG"), "isSvg is case-insensitive");
+ok(!isSvg("assets/photo.png"), "isSvg rejects raster");
+eq(defaultFileMode("assets/photo.png"), "preview", "raster defaults to preview");
+eq(defaultFileMode("assets/vector.svg"), "preview", "svg defaults to preview");
+eq(defaultFileMode("README.md"), "source", "markdown keeps its source default");
+eq(defaultFileMode("src/main.ts"), "source", "code keeps its source default");
+eq(await hashBytes([]), await hashBytes([]), "hashBytes is deterministic for empty input");
+eq(await hashBytes([1, 2, 3]), await hashBytes([1, 2, 3]), "hashBytes is deterministic");
+ok(await hashBytes([1, 2, 3]) !== await hashBytes([1, 2, 4]), "hashBytes changes with content");
+ok(await hashBytes([1, 2, 3]) !== await hashBytes([1, 2, 3, 4]), "hashBytes includes length");
+eq(imageCacheName("a.png", "abc-123"), "abc-123.png", "imageCacheName keeps the image extension");
+eq(imageCacheName("a.svg", "abc/123"), "abc_123.svg", "imageCacheName sanitizes the stamp");
+
+// resolveLinkPath: existing files win in candidate order; missing paths keep
+// the first candidate for the error message, and directories go back upstream.
+const kindMap = (map) => async (path) => map[path] ?? "missing";
+eq(await resolveLinkPath(["E:/a.png", "E:/b.png"], kindMap({ "E:/a.png": "file", "E:/b.png": "file" })),
+  "E:/a.png", "resolveLinkPath keeps the first existing file");
+eq(await resolveLinkPath(["E:/missing.png", "E:/work/a.png", "E:/docs/a.png"],
+  kindMap({ "E:/docs/a.png": "file" })), "E:/docs/a.png", "resolveLinkPath reaches the document fallback");
+eq(await resolveLinkPath(["E:/missing.png", "E:/other.png"], kindMap({})),
+  "E:/missing.png", "resolveLinkPath preserves the first missing path");
+eq(await resolveLinkPath(["E:/missing.png", "E:/docs"], kindMap({ "E:/docs": "directory" })),
+  null, "resolveLinkPath sends directories upstream");
+eq(await resolveLinkPath([null, "E:/work/a.png"], kindMap({ "E:/work/a.png": "file" })),
+  "E:/work/a.png", "resolveLinkPath skips empty candidates");
+eq(await resolveLinkPath([], kindMap({})), null, "resolveLinkPath handles no candidates");
+
+// decodeBase64: correctness, whitespace/padding, invalid input, and a MiB-sized
+// image payload with explicit yields (Herdr cancels unyielded long tasks).
+eq(JSON.stringify(Array.from(await decodeBase64(""))), "[]", "decodeBase64 empty input");
+eq(JSON.stringify(Array.from(await decodeBase64("AQID"))), "[1,2,3]", "decodeBase64 basic bytes");
+eq(JSON.stringify(Array.from(await decodeBase64("AQI="))), "[1,2]", "decodeBase64 padding");
+eq(JSON.stringify(Array.from(await decodeBase64(" /+8= "))), "[255,239]", "decodeBase64 high bytes and whitespace");
+eq(JSON.stringify(Array.from(await decodeBase64("AQ ID\n"))), "[1,2,3]", "decodeBase64 embedded whitespace");
+let invalidBase64 = false;
+try { await decodeBase64("!!!!"); } catch { invalidBase64 = true; }
+ok(invalidBase64, "decodeBase64 rejects invalid characters");
+const megabyte = new Uint8Array(1024 * 1024);
+for (let i = 0; i < megabyte.length; i++) megabyte[i] = (i * 31 + 7) & 0xff;
+let yields = 0;
+const yieldControl = async () => { yields += 1; };
+const decodedMegabyte = await decodeBase64(Buffer.from(megabyte).toString("base64"), yieldControl);
+eq(decodedMegabyte.length, megabyte.length, "decodeBase64 handles a 1 MiB payload");
+ok(yields >= 16, "decodeBase64 yields throughout a 1 MiB payload");
+eq(await hashBytes(decodedMegabyte, yieldControl), await hashBytes(megabyte), "decodeBase64 preserves every byte in a 1 MiB payload");
+ok(yields >= 32, "hashBytes also yields throughout a 1 MiB payload");
+
+// imageHeaderSize: every supported raster format yields the real pixel size,
+// so the preview click target can be limited to the picture itself.
+const png = new Uint8Array(24);
+png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+png.set([0, 0, 0, 13], 8);
+png.set([0x49, 0x48, 0x44, 0x52], 12);
+png.set([0, 0, 0x03, 0x20], 16);
+png.set([0, 0, 0x02, 0x58], 20);
+eq(JSON.stringify(await imageHeaderSize(png, "a.png")), '{"width":800,"height":600}', "imageHeaderSize reads PNG");
+
+const gif = new Uint8Array(10);
+gif.set([0x47, 0x49, 0x46, 0x38, 0x39, 0x61], 0);
+gif.set([0x20, 0x03, 0x58, 0x02], 6);
+eq(JSON.stringify(await imageHeaderSize(gif, "a.gif")), '{"width":800,"height":600}', "imageHeaderSize reads GIF");
+
+const bmp = new Uint8Array(26);
+bmp.set([0x42, 0x4d], 0);
+bmp.set([0x20, 0x03, 0, 0], 18);
+bmp.set([0x58, 0x02, 0, 0], 22);
+eq(JSON.stringify(await imageHeaderSize(bmp, "a.bmp")), '{"width":800,"height":600}', "imageHeaderSize reads BMP");
+
+const jpeg = new Uint8Array(16);
+jpeg.set([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x02, 0x58, 0x03, 0x20], 0);
+eq(JSON.stringify(await imageHeaderSize(jpeg, "a.jpg")), '{"width":800,"height":600}', "imageHeaderSize reads JPEG SOF0");
+
+const webp = new Uint8Array(30);
+webp.set([0x52, 0x49, 0x46, 0x46], 0);
+webp.set([0x57, 0x45, 0x42, 0x50], 8);
+webp.set([0x56, 0x50, 0x38, 0x58], 12);
+webp.set([0x1f, 0x03, 0x00], 24);
+webp.set([0x57, 0x02, 0x00], 27);
+eq(JSON.stringify(await imageHeaderSize(webp, "a.webp")), '{"width":800,"height":600}', "imageHeaderSize reads WebP VP8X");
+eq(await imageHeaderSize(new Uint8Array(3), "a.png"), null, "imageHeaderSize rejects a short header");
+eq(await imageHeaderSize(png, "a.svg"), null, "imageHeaderSize ignores non-raster extensions");
+
+// svgSize: declared width/height win, viewBox is the fallback, missing is null.
+eq(JSON.stringify(svgSize('<svg xmlns="x" width="800" height="600"><rect/></svg>')), '{"width":800,"height":600}', "svgSize reads width and height");
+eq(JSON.stringify(svgSize("<svg width='800px' height='600'>")), '{"width":800,"height":600}', "svgSize accepts px units");
+eq(JSON.stringify(svgSize('<svg viewBox="0 0 100 50">')), '{"width":100,"height":50}', "svgSize falls back to viewBox");
+eq(svgSize('<svg viewBox="0 0 0 50">'), null, "svgSize rejects an empty viewBox");
+eq(svgSize("not an svg"), null, "svgSize ignores non-SVG text");
+
+// containRect: centered fit for wide and tall images, null for unknown sizes.
+eq(JSON.stringify(containRect({ width: 800, height: 600 }, { width: 400, height: 300 })),
+  '{"x":0,"y":0,"width":800,"height":600}', "containRect fills when aspect matches");
+eq(JSON.stringify(containRect({ width: 800, height: 600 }, { width: 800, height: 1600 })),
+  '{"x":250,"y":0,"width":300,"height":600}', "containRect letterboxes a tall image");
+eq(containRect({ width: 800, height: 600 }, null), null, "containRect needs an image size");
+eq(containRect({ width: 0, height: 600 }, { width: 10, height: 10 }), null, "containRect needs a container size");
+
+// inRect: the click target follows the drawn image; unknown inputs stay clickable.
+const tallRect = { x: 250, y: 0, width: 300, height: 600 };
+eq(inRect(tallRect, { x: 400, y: 300 }), true, "inRect accepts a point on the image");
+eq(inRect(tallRect, { x: 100, y: 300 }), false, "inRect rejects a point in the left letterbox");
+eq(inRect(tallRect, { x: 400, y: 700 }), false, "inRect rejects a point below the image");
+eq(inRect({ x: 0, y: 0, width: 10, height: 10 }, { x: 16, y: 16 }, 16), true, "inRect subtracts the container padding");
+eq(inRect(null, { x: 1, y: 1 }), true, "inRect allows clicks when the size is unknown");
+eq(inRect(tallRect, null), true, "inRect allows clicks when the position is unknown");
 
 // mdpreview: preview text fallback and mode normalization.
 import { normalizeMode, previewTextOf } from "../mdpreview.js";

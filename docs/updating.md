@@ -71,7 +71,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 | `themes/vercel-soft.json` | 是 | 其余 37 套转换主题只在本地，不发布 |
 | `settings.json` | 片段 | 只取 `zoom`、`font_size`、`font_ligatures`、`terminal_line_height`、`terminal_cell_width`、`terminal_scroll_speed`、`minimum_contrast`、`appearance` |
 | `keys.json` | 片段 | 只取 `global.alt-e`、`terminal.ctrl-c` |
-| `shared.json`、`view.json`、`window.json`、`windows.json`、`seen.json`、`installed.json`、`update-notes*`、`layouts/.state/`、`frame/` | 否 | 运行时状态，永不提交 |
+| `data/`（含 code-editor 图片缓存）、`shared.json`、`view.json`、`window.json`、`windows.json`、`seen.json`、`installed.json`、`update-notes*`、`layouts/.state/`、`frame/` | 否 | 运行时状态，永不提交 |
 | `backgrounds/` | 否 | 个人壁纸，不入库 |
 | `README.md`、`RECIPE.md`、`docs/` | 否 | 仓库文档，手工维护 |
 
