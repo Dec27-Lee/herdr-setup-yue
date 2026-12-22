@@ -26,6 +26,26 @@ const DEFAULT_TREE_WIDTH = 240;
 const ICON_EXPAND = "mods/code-editor/expand.svg";
 const ICON_RESTORE = "mods/code-editor/restore.svg";
 const ICON_COLLAPSE = "mods/code-editor/collapse.svg";
+// 抽屉：把常驻侧栏换成浮在终端上的窗口（布局里 panel 隐藏、终端占满）。
+const ICON_DRAWER = "mods/code-editor/drawer.svg";
+const ICON_DOCK = "mods/code-editor/dock.svg";
+const DRAWER_KEY = "code-editor.drawer";
+// 抽屉窗口上次调好的大小，按 space（工作区）各记一份：{ bySpace: { <space>: {width,height} }, def }。
+// 旧版本存的是全局 { width, height }，读到时当作默认值（见 drawerSizes()）。
+// Herdr 没有 window 的 resize API：改尺寸只能关掉、用同一个 key 重开（同 key 会替换窗口并保持位置）。
+const DRAWER_SIZE_KEY = "code-editor.drawerSize";
+// 调大小 = 关掉重开窗口，新实例会从头读盘（图片要走 PowerShell、文本可能也在 home 外）。
+// 重开前把已读好的内容塞进这个一次性快照，新实例 init 时同步载入，预览不再先空白再刷新。
+const DRAWER_SNAP_KEY = "code-editor.drawerSnap";
+// 哪些工作区把侧栏记成「悬浮」形态：切回该工作区时自动重开抽屉窗口；
+// 切走时窗口关闭但记忆保留，用户点「停靠 / 全屏 / 收起」才清掉。
+const DRAWER_SPACES_KEY = "code-editor.drawerSpaces";
+const DRAWER_SPACES_STORE = "code-editor.drawerSpaces.v1";
+// 拖动调大小时窗口本身要跟手变，但窗口没有 resize API。做法：mousedown 时把窗口关掉，
+// 用这个上限尺寸 + frame none 重开成透明外壳；目标尺寸总在壳内，1:1 画窗口卡片，
+// 松手再重开成最终尺寸的常规窗口。上限与抽屉尺寸 clamp 一致（1600×1200）。
+const DRAWER_MAX_W = 1600;
+const DRAWER_MAX_H = 1200;
 const ICON_REFRESH = "mods/code-editor/refresh.svg";
 const ICON_SEARCH = "mods/code-editor/search.svg";
 const ICON_OPEN = "mods/code-editor/open.svg";
@@ -174,6 +194,58 @@ export default class CodeEditor extends View {
     // init 的 cx 是 AsyncContext，当前视图存活期间可用。大图解码/哈希分块让出
     // 执行权，避免 Herdr 取消任务后 Promise 永久 pending。
     this.yieldControl = () => cx.sleep(0);
+    // 抽屉：常驻侧栏换成浮在终端上的窗口副本（openDrawer）。窗口副本 props.drawer = true，
+    // 与常驻实例互斥工作：常驻实例休眠（停 watch、跳过轮询与持久化），窗口副本接管。
+    this.drawerWindow = props()?.drawer === true;
+    this.drawerSleep = false;
+    this.dragMode = false;
+    this.drawerOverlay = null;
+    this.orphanDrawer = false;
+    try { this.drawerSeen = Number(shared(DRAWER_KEY)?.at) || 0; } catch { this.drawerSeen = 0; }
+    if (this.drawerWindow) {
+      // 旧版本用 keep: true 开过抽屉，Herdr 重启会把它恢复出来，但常驻实例并不知道。
+      // 抽屉标记不是 open 的窗口就是孤儿：自己关掉，且不触发停靠清理（不碰 panel）。
+      let st = null;
+      try { st = shared(DRAWER_KEY); } catch {}
+      if (!(st && st.open === true)) {
+        this.orphanDrawer = true;
+        cx.timer.after(0, () => { try { closeOverlay(props().overlay); } catch {} });
+      }
+      // 窗口副本记住自己的尺寸：props 优先（调大小重开时带过来），其次 shared 里按 space 存的。
+      let savedSize = null;
+      try { savedSize = this.drawerSizeFor(); } catch {}
+      const pw = Number(props()?.width), ph = Number(props()?.height);
+      this.drawerSize = {
+        width: clamp(Number.isFinite(pw) && pw > 0 ? pw : Number(savedSize?.width) || 760, 420, 1600),
+        height: clamp(Number.isFinite(ph) && ph > 0 ? ph : Number(savedSize?.height) || 620, 320, 1200),
+      };
+      this.drawerResize = null;
+      this.suppressDrawerClose = false;
+      // 打开时的工作区：窗口开着期间切 space 不会改它，调大小要记回打开它的工作区。
+      this.drawerSpace = typeof props()?.drawerSpace === "string" ? props().drawerSpace : null;
+      // 标题栏按钮（全屏 / 收起 / 停靠）要做什么，由 close() 钩子读取并执行。
+      this.drawerCloseAction = null;
+      // 把窗口 id 写回抽屉标记：常驻实例切走工作区时要按 id 关闭这个窗口。
+      if (!this.orphanDrawer) {
+        try {
+          setShared(DRAWER_KEY, { open: true, at: Date.now(), space: this.drawerSpace, id: props()?.overlay });
+        } catch {}
+      }
+      // 拖动外壳实例（frame none、上限尺寸）：恢复拖动起点与目标尺寸，继续跟手更新。
+      // 壳不渲染内容，init 尾部会跳过快照消费与 loadRoot（快照留给松手后的常规实例）。
+      this.dragMode = props()?.dragMode === true;
+      if (this.dragMode) {
+        const ds = props()?.dragSize;
+        this.drawerSize = {
+          width: clamp(Number(ds?.width) || 760, 420, 1600),
+          height: clamp(Number(ds?.height) || 620, 320, 1200),
+        };
+        const r = props()?.dragResize;
+        this.drawerResize = r && typeof r === "object" && typeof r.dir === "string"
+          ? { dir: r.dir, x: Number(r.x) || 0, y: Number(r.y) || 0, width: Number(r.width) || this.drawerSize.width, height: Number(r.height) || this.drawerSize.height }
+          : null;
+      }
+    }
     // 文件树的滚动位置：定位到某行时用它滚动过去。
     this.treeScroll = ScrollHandle.new();
     const saved = this.loadState();
@@ -288,6 +360,12 @@ export default class CodeEditor extends View {
     // panel 是上次看到的布局状态（space、观察值、待落地的还原）。
     this.panelMem = this.loadPanelMem();
     this.panel = { space: null, seen: null, pending: null };
+    // 抽屉窗口里点「全屏」时由窗口副本记录展开宽度（它才是当时读到 panel px 的实例），
+    // 常驻实例退出全屏时要用它还原，否则会退回默认宽度。
+    try {
+      const pw = Number(shared("code-editor.panelWidth"));
+      if (Number.isFinite(pw) && pw > 0) this.panelWidth = pw;
+    } catch {}
 
     if (checking()) {
       // check 也会渲染；这里不启动异步任务，避免 check 退出时留下 stranded task。
@@ -323,6 +401,9 @@ export default class CodeEditor extends View {
       cx.bind_keys(bindings);
     } catch {}
 
+    // 抽屉窗口（首次打开或调大小重开）先取用上一实例留下的快照：
+    // 文本/图片缓存/根目录同步就位，页签与预览第一帧就能画出内容。
+    if (this.drawerWindow && !this.dragMode) this.consumeDrawerSnap();
     // 把上次退出时的页签/草稿登记为该 workspace 的初始缓存，重启后切走再切回也能还原。
     if (this.root && this.allTabs().length) {
       const key = this.workspaceKey();
@@ -332,8 +413,14 @@ export default class CodeEditor extends View {
     for (const g of this.groups) {
       if (g.tabs.length && g.active >= 0) this.restoreActiveInGroup(g, cx);
     }
-    if (this.root && this.entries.size === 0 && !this.loading) this.loadRoot(cx);
+    // 抽屉窗口即便有快照也重列一次根目录（同名内容不重绘，不会闪树）。
+    if (this.root && !this.dragMode && (this.entries.size === 0 || this.drawerWindow) && !this.loading) this.loadRoot(cx);
     cx.timer.every(400, (cx) => {
+      // 抽屉状态最先查（休眠中也跑）：切 space 时按各工作区的悬浮记忆开关窗口。
+      this.pollDrawerSpace(cx);
+      // 抽屉标记：休眠中的常驻实例靠它发现窗口副本已关闭。
+      this.pollDrawer(cx);
+      if (this.drawerSleep) return;
       this.refreshIfDue(cx);
       this.syncPanel();
       this.pollRequest(cx); this.pollSelfTest(cx); this.pollLinkTest(cx); this.pollLoadWatchdog(cx);
@@ -348,8 +435,11 @@ export default class CodeEditor extends View {
       this.refreshIfDue(cx);
     });
     // 页签/文件树右键菜单的动作要立刻生效，用更短的轮询间隔。
-    cx.timer.every(120, (cx) => { this.pollMenu(cx); this.pollTreeMenu(cx); });
-    cx.timer.every(10000, (cx) => { this.pollOpenFiles(cx); });
+    cx.timer.every(120, (cx) => {
+      if (this.drawerSleep) return;
+      this.pollMenu(cx); this.pollTreeMenu(cx);
+    });
+    cx.timer.every(10000, (cx) => { if (!this.drawerSleep) this.pollOpenFiles(cx); });
     cx.timer.after(150, () => { this.focusGroupEditor(this.activeGroupObj()); });
     if (props()?.selftest === true || props()?.selftest === "true") {
       try { setShared("code-editor.selftest.debug", { props: props(), at: Date.now() }); } catch {}
@@ -417,6 +507,8 @@ export default class CodeEditor extends View {
   }
 
   persistState() {
+    // 抽屉打开时常驻实例休眠：状态由窗口副本负责写，休眠这边写了会互相覆盖。
+    if (this.drawerSleep) return;
     const drafts = {};
     for (const rel of this.dirty) {
       const text = this.drafts[rel];
@@ -564,6 +656,8 @@ export default class CodeEditor extends View {
   }
 
   refreshIfDue(cx) {
+    // 抽屉窗口固定属于打开它的工作区：窗口开着时用户切 space，内容不能跟着换。
+    if (this.drawerWindow) return;
     const loc = location();
     // 启动初期 core 还没给出 space/focused，不能把 null 当成“换了目录”。
     if (!loc.space && !loc.cwd) return;
@@ -587,11 +681,475 @@ export default class CodeEditor extends View {
     this.resetWorkspace(cx);
   }
 
+  // —— 抽屉：常驻侧栏 ⇄ 浮在终端上的窗口副本 ——
+  // Herdr 切换布局会关闭所有 window，所以抽屉不切布局，而是隐藏 panel（终端占满）再开窗口副本。
+  // 同一 mod 两个实例不能同时工作（各自 watch / 轮询 / 写 state），因此常驻实例随之休眠。
+  // 窗口尺寸：width/height 生效，但窗口打开后没有 resize API——调大小只能关掉、同 key
+  // 用新尺寸重开（同 key 会替换窗口并保持位置），所以用上次记住的像素尺寸。
+  openDrawer(cx) {
+    if (this.drawerOverlay || this.drawerWindow) return;
+    // 不按 shared 里的 open 标记“直接接回”：窗口不带 keep，重启后可能根本没有窗口，
+    // 那样会把侧栏藏掉却什么都没弹出来。总是尝试打开，失败再回退。
+    // 抽屉固定属于「当前活动工作区」：this.space 可能落后一拍，位置记忆与尺寸都按它算。
+    const sp = spaces().find((s) => s.active)?.id ?? this.space;
+    // 上次在本工作区调好的大小优先；没有就用「树宽 + 编辑器」的经验值。
+    // 旧版全局尺寸先归到本工作区（只发生一次）。
+    this.migrateDrawerSize(sp);
+    let savedSize = null;
+    try { savedSize = this.drawerSizeFor(sp); } catch {}
+    const width = clamp(Number(savedSize?.width) || Math.round(this.treeWidth) + 520, 420, 1600);
+    const height = clamp(Number(savedSize?.height) || 620, 320, 1200);
+    const key = this.drawerKeyFor(sp);
+    // 先落盘状态、快照并写「抽屉已打开」标记，再开窗口：
+    // 窗口副本的 init 可能同步执行，它靠这个标记判断自己不是孤儿窗口。
+    this.persistState();
+    this.saveDrawerSnap();
+    this.setDrawerWanted(sp, true);
+    this.setDrawerShared(true, sp);
+    let id = null;
+    try {
+      id = openOverlay({
+        mod: "code-editor",
+        kind: "window",
+        key,
+        // 不用 keep：重启后 Herdr 会无条件恢复 keep 窗口，而常驻实例并不知道，
+        // 再点「弹出」就会撞上同 key 的恢复窗口；抽屉每次手动开更可控。
+        width,
+        height,
+        props: { drawer: true, width, height, drawerKey: key, drawerSpace: sp },
+      });
+    } catch {
+      // 打不开（同 key 冲突等）：回退标记并恢复侧栏，别留下「什么都没有」的状态。
+      this.setDrawerWanted(sp, false);
+      this.setDrawerShared(false);
+      run("layout.show", { id: "panel" });
+      return;
+    }
+    this.drawerOverlay = id;
+    run("layout.hide", { id: "panel" });
+    this.sleepForDrawer();
+    cx.notify();
+  }
+
+  // 抽屉窗口按 space（工作区）各记一份大小与位置：窗口 key 带上 space，
+  // Herdr 按 key 记住窗口位置；大小存在 shared 里（结构见 DRAWER_SIZE_KEY）。
+  drawerKeyFor(space = this.space) {
+    return `ce-drawer-${space ?? "none"}`;
+  }
+
+  // 窗口副本沿用自己的 key：props 里带着打开时的 key；旧版残留窗口没有就按当前 space 现算。
+  drawerKeyName() {
+    const k = props()?.drawerKey;
+    if (typeof k === "string" && k) return k;
+    return this.drawerKeyFor();
+  }
+
+  drawerSizes() {
+    let raw = null;
+    try { raw = shared(DRAWER_SIZE_KEY); } catch {}
+    if (!raw || typeof raw !== "object") return { bySpace: {}, def: null };
+    const bySpace = raw.bySpace && typeof raw.bySpace === "object" ? { ...raw.bySpace } : {};
+    const def = raw.def && Number.isFinite(Number(raw.def.width))
+      ? { width: Number(raw.def.width), height: Number(raw.def.height) } : null;
+    return { bySpace, def };
+  }
+
+  drawerSizeFor(space = this.space) {
+    const { bySpace, def } = this.drawerSizes();
+    const hit = bySpace[space ?? ""];
+    return hit && Number.isFinite(Number(hit.width)) ? hit : def;
+  }
+
+  setDrawerSizeFor(size, space = this.space) {
+    const { bySpace, def } = this.drawerSizes();
+    bySpace[space ?? ""] = { width: Math.round(size.width), height: Math.round(size.height) };
+    try { setShared(DRAWER_SIZE_KEY, { bySpace, def }); } catch {}
+  }
+
+  // 旧版本的尺寸是全局一份 { width, height }，无法知道它属于哪个工作区。
+  // 第一次在某个工作区打开抽屉时把它归到该工作区（用户一直在用的那个保留旧大小），
+  // 其他工作区回落到默认尺寸——不能当作所有工作区的默认值，否则看起来就像没分区。
+  migrateDrawerSize(space) {
+    let raw = null;
+    try { raw = shared(DRAWER_SIZE_KEY); } catch {}
+    if (!raw || typeof raw !== "object" || !Number.isFinite(Number(raw.width))) return;
+    const bySpace = { [space ?? ""]: { width: Number(raw.width), height: Number(raw.height) } };
+    try { setShared(DRAWER_SIZE_KEY, { bySpace, def: null }); } catch {}
+  }
+
+  setDrawerShared(open, space = null) {
+    try {
+      const st = { open, at: Date.now() };
+      const sp = space ?? this.drawerSpace ?? this.space;
+      if (sp) st.space = sp;
+      setShared(DRAWER_KEY, st);
+      this.drawerSeen = Number(shared(DRAWER_KEY)?.at) || this.drawerSeen;
+    } catch {}
+  }
+
+  // 开始拖动调大小：窗口本身要跟手变，但窗口没有 resize API。关掉当前窗口，
+  // 用上限尺寸 + frame none 重开成透明外壳（dragMode 实例），目标尺寸在壳里
+  // 1:1 画；拖动中的 mousemove 继续更新 drawerSize，壳随之变化；松手 applyDrawerSize
+  // 再重开成最终尺寸的常规窗口。位置由同 key 保持（左上角锚定）。
+  beginDragShell(cx) {
+    if (!this.drawerWindow || this.dragMode || !props()?.overlay) return;
+    const size = this.drawerSize ?? { width: 760, height: 620 };
+    // 壳开在原窗口的位置上，拖动开始不跳位。at 与 mousemove 的 bounds 同为窗口坐标
+    // （实测 at={300,200} 落在窗口坐标 (300,200)，是布局 px 的 1.2 倍），不换算；
+    // 拿不到位置时交给 Herdr 居中。
+    const rb = this.rootBounds;
+    const at = Number.isFinite(rb?.x) && Number.isFinite(rb?.y) ? { x: rb.x, y: rb.y } : null;
+    // 先把状态、快照与抽屉标记落好再开壳：壳实例不读内容，快照留给松手后的常规实例。
+    this.persistState();
+    this.saveDrawerSnap();
+    this.setDrawerShared(true);
+    this.suppressDrawerClose = true;
+    const current = props()?.overlay;
+    try { if (current) closeOverlay(current); } catch {}
+    try {
+      const id = openOverlay({
+        mod: "code-editor",
+        kind: "window",
+        key: this.drawerKeyName(),
+        width: DRAWER_MAX_W,
+        height: DRAWER_MAX_H,
+        frame: "none",
+        ...(at ? { at } : {}),
+        props: {
+          drawer: true,
+          dragMode: true,
+          drawerKey: this.drawerKeyName(),
+          drawerSpace: this.drawerSpace ?? this.space,
+          width: DRAWER_MAX_W,
+          height: DRAWER_MAX_H,
+          dragSize: { width: size.width, height: size.height },
+          dragResize: this.drawerResize,
+        },
+      });
+      this.drawerOverlay = id;
+    } catch {
+      // 开壳失败：回退成「恢复常驻侧栏」，别留下窗口没了、侧栏也藏着的状态。
+      this.suppressDrawerClose = false;
+      this.setDrawerShared(false);
+      run("layout.show", { id: "panel" });
+      return;
+    }
+    cx.notify();
+  }
+
+  sleepForDrawer() {
+    if (this.drawerSleep) return;
+    this.drawerSleep = true;
+    this.watch?.pending?.cancel();
+    this.watch = null;
+    this.watchRoot = null;
+    this.groupBounds = {};
+  }
+
+  // 400ms 一拍：窗口副本关闭（停靠）后，把常驻侧栏放回来。
+  pollDrawer(cx) {
+    if (this.drawerWindow) return;
+    let st = null;
+    try { st = shared(DRAWER_KEY); } catch {}
+    if (!st || typeof st !== "object") return;
+    const at = Number(st.at) || 0;
+    if (at <= this.drawerSeen) return;
+    this.drawerSeen = at;
+    if (st.open === true) this.sleepForDrawer();
+    else if (this.drawerSleep) this.wakeFromDrawer(cx);
+  }
+
+  // 悬浮形态按工作区记忆：窗口开着但当前工作区不是它的 → 关闭（保留原工作区的记忆，
+  // 切回时自动重开）；当前工作区记忆为悬浮且没有窗口 → 打开。
+  // 休眠中也跑：常驻实例是唯一能发起这两件事的实例。
+  pollDrawerSpace(cx) {
+    if (this.drawerWindow) return;
+    const active = spaces().find((s) => s.active)?.id ?? null;
+    if (!active) return;
+    let st = null;
+    try { st = shared(DRAWER_KEY); } catch {}
+    if (st && st.open === true) {
+      if (st.space && st.space !== active) {
+        const id = st.id ?? this.drawerOverlay;
+        if (id) { try { closeOverlay(id); } catch {} }
+      }
+      return;
+    }
+    if (this.drawerWanted(active)) {
+      // 本实例的 workspace 还没切到该工作区时先不动：openDrawer 会 persistState，
+      // 抢先打开会把旧工作区的内容写进状态；等 refreshIfDue 切好（下一拍）再开。
+      if (this.space !== active) return;
+      // sleepForDrawer 期间 watch 停了，但 openDrawer 只依赖持久化状态与快照，可以直接开。
+      if (!this.drawerOverlay) this.openDrawer(cx);
+    }
+  }
+
+  // 哪些工作区记为「悬浮」：shared + localStorage 镜像；窗口副本的 close() 也会读写。
+  loadDrawerSpaces() {
+    let s = null;
+    try { s = shared(DRAWER_SPACES_KEY); } catch {}
+    if (!s || typeof s !== "object" || Array.isArray(s)) {
+      try { s = JSON.parse(localStorage.getItem(DRAWER_SPACES_STORE) ?? "null"); } catch {}
+    }
+    const out = {};
+    if (s && typeof s === "object" && !Array.isArray(s)) {
+      for (const [space, on] of Object.entries(s)) if (on === true) out[space] = true;
+    }
+    return out;
+  }
+
+  drawerWanted(space) {
+    return Boolean(this.loadDrawerSpaces()[space]);
+  }
+
+  setDrawerWanted(space, on) {
+    if (!space) return;
+    const map = this.loadDrawerSpaces();
+    if (on) map[space] = true; else delete map[space];
+    try { setShared(DRAWER_SPACES_KEY, map); } catch {}
+    try { localStorage.setItem(DRAWER_SPACES_STORE, JSON.stringify(map)); } catch {}
+  }
+
+  wakeFromDrawer(cx) {
+    this.drawerSleep = false;
+    this.drawerOverlay = null;
+    // 窗口副本可能开/关了页签、改了草稿、切了工作区：以它写的 shared 为准重建。
+    const saved = this.loadState();
+    if (saved.space !== null) this.space = saved.space;
+    if (saved.root) this.root = toPosix(saved.root);
+    this.on = saved.on ?? this.on;
+    this.releaseAllEditors();
+    this.groups = saved.groups.map((sg) => this.makeGroup(sg.tabs, sg.active));
+    if (!this.groups.length) this.groups.push(this.makeGroup());
+    this.nextGroupId = this.groups.length + 1;
+    this.activeGroup = this.groups[clamp(saved.activeGroup ?? 0, 0, this.groups.length - 1)].id;
+    this.drafts = { ...saved.drafts };
+    this.dirty = new Set(Object.keys(this.drafts));
+    this.expected.clear();
+    this.diskTexts.clear();
+    this.images.clear();
+    this.imageStamps.clear();
+    this.imageSizes.clear();
+    this.cursors.clear();
+    this.conflicts.clear();
+    // 窗口副本停靠时留了快照：先同步载入，页签与预览立即可见，随后再静默刷新。
+    this.consumeDrawerSnap();
+    // 行容器 id 带 epoch：重建树而不是按位置配对。
+    this.treeEpoch = (this.treeEpoch ?? 0) + 1;
+    for (const g of this.groups) {
+      if (g.tabs.length && g.active >= 0) this.restoreActiveInGroup(g, cx);
+    }
+    this.startWatch(cx);
+    this.loadRoot(cx);
+    cx.notify();
+  }
+
+  // 窗口副本关闭时（Herdr 在关闭时调用 close）：
+  // - 调大小/重开：suppressDrawerClose 挡掉，不算关闭；
+  // - 切走工作区（active ≠ 窗口所属 space）：只保存快照与标记，保留该工作区的悬浮记忆，
+  //   新工作区的侧栏显隐由常驻实例按它自己的记忆恢复；
+  // - 停靠 / 全屏 / 收起（标题栏按钮）：清掉悬浮记忆，再按动作恢复布局。
+  async close(cx) {
+    if (!this.drawerWindow || this.orphanDrawer) return;
+    if (this.suppressDrawerClose) return;
+    // 窗口关闭后常驻实例会唤醒并重建：留一份快照，让它也同步拿到内容。
+    this.saveDrawerSnap();
+    this.setDrawerShared(false);
+    const active = spaces().find((s) => s.active)?.id ?? null;
+    const mine = this.drawerSpace ?? this.space ?? null;
+    if (mine && active && active !== mine) return;
+    this.setDrawerWanted(mine, false);
+    const act = this.drawerCloseAction ?? "dock";
+    const tree = layout();
+    const panel = findLayoutNode(tree, "panel");
+    const main = findLayoutNode(tree, "main");
+    if (act === "full") {
+      // 全屏编辑器：侧栏占满、终端区隐藏（和常驻标题栏的全屏一致）。
+      if (panel && panel.hidden === true) run("layout.show", { id: "panel" });
+      this.panelWidth = Number(panel?.size?.px) || this.panelWidth || 520;
+      try { setShared("code-editor.panelWidth", this.panelWidth); } catch {}
+      if (panel && !(Number(panel.size?.weight) === 1)) run("layout.resize", { id: "panel", weight: 1 });
+      if (main && main.hidden !== true) run("layout.hide", { id: "main" });
+      return;
+    }
+    if (act === "hide") {
+      // 收起侧栏：终端区必须可见（悬浮时 panel 本来就隐藏着）。
+      if (main && main.hidden === true) run("layout.show", { id: "main" });
+      if (panel && panel.hidden !== true) run("layout.hide", { id: "panel" });
+      return;
+    }
+    // 停靠：放回常驻侧栏。
+    this.leaveMaximize(tree);
+    if (panel && panel.hidden === true) run("layout.show", { id: "panel" });
+  }
+
+  // 把当前实例已读好的内容存成一次性快照（只放小数据：文本按大小截断）。
+  // 拖动外壳实例没有内容（不读盘），写快照会覆盖掉 beginDragShell 存好的完整快照。
+  saveDrawerSnap() {
+    if (this.dragMode) return;
+    const texts = {};
+    let total = 0;
+    for (const [rel, text] of this.diskTexts) {
+      if (typeof text !== "string") continue;
+      if (text.length > 131072) continue;
+      total += text.length;
+      if (total > 262144) break;
+      // 位图的正文是空串，也要带上：新实例据此走同步建编辑器、直接渲染缓存图片。
+      texts[rel] = text;
+    }
+    const entries = {};
+    let rows = 0;
+    for (const [rel, list] of this.entries) {
+      if (!Array.isArray(list)) continue;
+      rows += list.length;
+      if (rows > 3000) break;
+      entries[rel] = list.map((e) => ({ name: e.name, dir: Boolean(e.dir) }));
+    }
+    try {
+      setShared(DRAWER_SNAP_KEY, {
+        images: Object.fromEntries(this.images),
+        stamps: Object.fromEntries(this.imageStamps),
+        sizes: Object.fromEntries(this.imageSizes),
+        texts,
+        entries,
+        folders: [...this.folders],
+        marks: this.marks ?? {},
+        rootLoaded: Boolean(this.rootLoaded),
+        limited: Boolean(this.limited),
+      });
+    } catch {}
+  }
+
+  // 取用并清掉快照。目标映射必须先于调用创建好。
+  consumeDrawerSnap() {
+    let snap = null;
+    try { snap = shared(DRAWER_SNAP_KEY); } catch {}
+    if (!snap || typeof snap !== "object") return;
+    try { setShared(DRAWER_SNAP_KEY, null); } catch {}
+    for (const [rel, p] of Object.entries(snap.images ?? {})) if (typeof p === "string" && p) this.images.set(rel, p);
+    for (const [rel, s] of Object.entries(snap.stamps ?? {})) if (typeof s === "string" && s) this.imageStamps.set(rel, s);
+    for (const [rel, sz] of Object.entries(snap.sizes ?? {})) {
+      const w = Number(sz?.width), h = Number(sz?.height);
+      if (w > 0 && h > 0) this.imageSizes.set(rel, { width: w, height: h });
+    }
+    for (const [rel, t] of Object.entries(snap.texts ?? {})) if (typeof t === "string") this.diskTexts.set(rel, t);
+    for (const [rel, list] of Object.entries(snap.entries ?? {})) {
+      if (!Array.isArray(list)) continue;
+      this.entries.set(rel, list.filter((e) => e && typeof e.name === "string").map((e) => ({ name: e.name, dir: Boolean(e.dir) })));
+    }
+    if (Array.isArray(snap.folders)) this.folders = new Set(snap.folders.filter((x) => typeof x === "string"));
+    if (snap.marks && typeof snap.marks === "object") this.marks = snap.marks;
+    if (snap.rootLoaded === true) this.rootLoaded = true;
+    this.limited = Boolean(snap.limited);
+  }
+
+  // 松手时应用新尺寸：关掉旧窗口，用同一个 key 和新的 width/height 重开（位置由 key 记住）。
+  // suppressDrawerClose 保持为 true：旧实例的 close() 是异步到的，重置早了会被当成「停靠」。
+  applyDrawerSize(cx) {
+    const size = this.drawerSize;
+    this.drawerResize = null;
+    if (!size || !props()?.overlay) return;
+    size.width = clamp(Math.round(size.width), 420, 1600);
+    size.height = clamp(Math.round(size.height), 320, 1200);
+    // 记回打开抽屉的那个工作区（窗口开着期间用户可能切了 space）。
+    this.setDrawerSizeFor(size, this.drawerSpace ?? this.space);
+    // 重开的新实例从这里同步拿到已读内容，预览区不再先空白再重新加载。
+    this.saveDrawerSnap();
+    this.suppressDrawerClose = true;
+    // 同 key 直接重开会抛错，先关掉再开；这次关闭触发的 close() 被 suppress 挡掉。
+    const current = props()?.overlay;
+    try { if (current) closeOverlay(current); } catch {}
+    try {
+      openOverlay({
+        mod: "code-editor",
+        kind: "window",
+        key: this.drawerKeyName(),
+        width: size.width,
+        height: size.height,
+        props: {
+          drawer: true, width: size.width, height: size.height,
+          drawerKey: this.drawerKeyName(), drawerSpace: this.drawerSpace ?? this.space,
+        },
+      });
+    } catch {
+      // 重开失败不能留下「窗口没了、侧栏也隐藏」的状态。
+      this.suppressDrawerClose = false;
+      this.setDrawerShared(false);
+      run("layout.show", { id: "panel" });
+      return;
+    }
+    cx.notify();
+  }
+
+  // 拖动中的外壳：窗口是 frame none 的上限尺寸透明窗口，这里 1:1 画目标尺寸的窗口卡片。
+  // 卡片右/下边缘跟着鼠标走（桌面窗口拖边缘的效果）；松手后 applyDrawerSize 换成常规窗口。
+  // 单位：on_size_change 报窗口坐标（实测是布局 px 的 1.2 倍），而 drawerSize 是布局 px。
+  // 用「请求宽度 / 实测宽度」校准出窗口实际的布局尺寸：没被缩小时就是上限尺寸；
+  // 被主窗口缩小时按实际大小绘制，卡片始终装在窗口内。
+  renderDragShell(t) {
+    const s = this.drawerSize ?? { width: 760, height: 620 };
+    const w = Math.round(s.width), h = Math.round(s.height);
+    const rbW = Number(this.rootBounds?.w) || 0, rbH = Number(this.rootBounds?.h) || 0;
+    const reqW = Number(props()?.width) || DRAWER_MAX_W, reqH = Number(props()?.height) || DRAWER_MAX_H;
+    const scale = rbW > 0 ? rbW / reqW : 1;
+    const bw = rbW > 0 ? rbW / scale : reqW, bh = rbH > 0 ? rbH / scale : reqH;
+    const fit = Math.min(1, (bw - 6) / w, (bh - 6) / h);
+    const pw = Math.max(1, Math.round(w * fit)), ph = Math.max(1, Math.round(h * fit));
+    return v_flex().id("ce-drag-root").size_full().relative()
+      .on_size_change((size) => {
+        if (!size) return;
+        const rb = this.rootBounds ?? { x: 0, y: 0, w: 0, h: 0 };
+        this.rootBounds = { x: rb.x, y: rb.y, w: size.width, h: size.height };
+      })
+      .on_window_mouse_move((event, cx) => { this.onWindowMove(event, cx); })
+      .on_window_mouse_up("left", (_event, cx) => this.onWindowUp(cx))
+      .child(v_flex().id("ce-drag-shell").absolute().left(0).top(0).w(pw).h(ph)
+        .rounded(10).border_1().border_color(t.border).bg(t.background).overflow_hidden()
+        .child(h_flex().id("ce-drag-head").h(36).flex_none().px(12).gap(8).items_center()
+          .border_b(1).border_color(t.border)
+          .child(div().text_size(13).font_semibold().child("文件"))
+          .child(div().flex_1())
+          .child(div().text_size(12).text_color(t.dim).child(`${w} × ${h}${fit < 1 ? " · 缩小显示" : ""}`)))
+        .child(v_flex().id("ce-drag-body").flex_1().items_center().justify_center()
+          .child(div().text_size(12).text_color(t.dim).child("松开鼠标应用大小"))));
+  }
+
+  // 窗口四边 + 四角的缩放手柄（元素级 on_mouse_down，和右下角手柄同一套，实测可触发）。
+  // 左/上边缘拖动只改宽高：窗口位置由 Herdr 保持，结果仍是左上角锚定（轮廓即最终位置）。
+  renderDrawerGrips(t) {
+    const start = (dir) => (event, cx) => {
+      cx.stop_propagation();
+      const size = this.drawerSize ?? { width: 760, height: 620 };
+      this.drawerResize = { dir, x: event.position.x, y: event.position.y, width: size.width, height: size.height };
+      this.beginDragShell(cx);
+    };
+    const arm = (id, dir, cursor) => cursor(
+      div().id(id).absolute().hover((s) => s.bg(withAlpha(t.accent, "33")))
+        .on_mouse_down("left", start(dir))
+    );
+    return [
+      arm("ce-grip-n", "n", (el) => el.left(16).right(16).top(0).h(5).cursor_ns_resize()),
+      arm("ce-grip-s", "s", (el) => el.left(16).right(16).bottom(0).h(5).cursor_ns_resize()),
+      arm("ce-grip-w", "w", (el) => el.top(16).bottom(16).left(0).w(5).cursor_ew_resize()),
+      arm("ce-grip-e", "e", (el) => el.top(16).bottom(16).right(0).w(5).cursor_ew_resize()),
+      arm("ce-grip-nw", "nw", (el) => el.left(0).top(0).w(16).h(16).cursor_nwse_resize()),
+      arm("ce-grip-ne", "ne", (el) => el.right(0).top(0).w(16).h(16).cursor_nesw_resize()),
+      arm("ce-grip-sw", "sw", (el) => el.left(0).bottom(0).w(16).h(16).cursor_nesw_resize()),
+      arm("ce-grip-se", "se", (el) => el.right(0).bottom(0).w(18).h(18).cursor_nwse_resize()
+        .flex().items_end().justify_end().p(3)
+        .child(div().w(8).h(8).border_r(2).border_b(2).border_color(t.muted))),
+    ];
+  }
+
   // 侧栏状态按 space 记忆：收起（closed）/ 展开（open）/ 全屏（full，终端区 main 隐藏）。
   // panel 隐藏时这个 View 不渲染，但定时器仍在跑，所以 timer 和 render 都调用这里。
   syncPanel() {
     // overlay 里打开的副本不拥有布局里的侧栏。
     if (props()?.overlay) return;
+    // 当前工作区记忆为「悬浮」：侧栏显隐交给抽屉窗口（pollDrawerSpace 负责开关），
+    // 不能按常驻记忆把 panel 恢复出来，否则会和悬浮窗双份显示。
+    const active = spaces().find((s) => s.active)?.id ?? null;
+    if (active && this.drawerWanted(active)) return;
     const tree = layout();
     const target = tree ? findLayoutBlock(tree, "code-editor") : null;
     if (!target || !target.ancestors.includes("panel")) return;
@@ -735,6 +1293,7 @@ export default class CodeEditor extends View {
     this.diskTexts.clear();
     this.images.clear();
     this.imageStamps.clear();
+    this.imageSizes.clear();
     this.cursors.clear();
     this.conflicts.clear();
     this.truncated.clear();
@@ -2681,6 +3240,18 @@ export default class CodeEditor extends View {
   }
 
   onWindowMove(event, cx) {
+    // 抽屉窗口边缘拖动：按方向更新目标尺寸，松手才真正应用（窗口只能关掉重开）。
+    if (this.drawerResize) {
+      const r = this.drawerResize;
+      const dx = (event.position?.x ?? r.x) - r.x;
+      const dy = (event.position?.y ?? r.y) - r.y;
+      const dir = r.dir ?? "se";
+      const width = r.width + (dir.includes("e") ? dx : dir.includes("w") ? -dx : 0);
+      const height = r.height + (dir.includes("s") ? dy : dir.includes("n") ? -dy : 0);
+      this.drawerSize = { width: clamp(width, 420, 1600), height: clamp(height, 320, 1200) };
+      cx.notify();
+      return;
+    }
     if (this.drag) {
       if (event.pressed_button !== "left") {
         this.drag = null;
@@ -2697,6 +3268,10 @@ export default class CodeEditor extends View {
   }
 
   onWindowUp(cx) {
+    if (this.drawerResize) {
+      this.applyDrawerSize(cx);
+      return;
+    }
     if (this.drag) {
       this.drag = null;
       this.persistState();
@@ -2800,11 +3375,27 @@ export default class CodeEditor extends View {
       .on_mouse_down("left", (_event, _cx) => this.handle.focus())
       .child(div().text_size(13).font_semibold().child("文件"))
       .child(div().flex_1())
-      .when(overlay, (el) => el.child(this.button("ce-close-window", "关闭", false, (_cx) => this.closeWindow())))
+      // 抽屉窗口副本：右上角保留常驻标题栏的操作，顺序与常驻一致：
+      // 状态切换（停靠回侧栏）、全屏、收起侧栏。三个动作都=关闭窗口，
+      // 由 close() 钩子按 drawerCloseAction 执行具体布局。
+      .when(overlay, (el) => el.child(this.drawerWindow
+        ? h_flex().id("ce-drawer-actions").flex_none().gap(2).items_center()
+          .child(this.iconButton("ce-dock", ICON_DOCK, "停靠回侧栏", (ecx) => this.drawerAction(ecx, "dock")))
+          .child(this.iconButton("ce-drawer-full", ICON_EXPAND, "全屏编辑器", (ecx) => this.drawerAction(ecx, "full")))
+          .child(this.iconButton("ce-drawer-hide", ICON_COLLAPSE, "收起侧栏", (ecx) => this.drawerAction(ecx, "hide")))
+        : this.button("ce-close-window", "关闭", false, (_cx) => this.closeWindow())))
       .when(!overlay, (el) => el
+        .child(this.iconButton("ce-drawer", ICON_DRAWER, "弹出为抽屉", (ecx) => this.openDrawer(ecx)))
         .child(this.iconButton("ce-maximize", maximized ? ICON_RESTORE : ICON_EXPAND,
           maximized ? "还原编辑器" : "全屏编辑器", (ecx) => this.toggleMaximize(ecx)))
         .child(this.iconButton("ce-collapse", ICON_COLLAPSE, "收起侧栏", (_cx) => this.hidePanel())));
+  }
+
+  // 抽屉窗口右上角按钮：记下动作再关窗口，close() 钩子执行（停靠 / 全屏 / 收起）。
+  drawerAction(cx, action) {
+    if (!this.drawerWindow) return;
+    this.drawerCloseAction = action;
+    try { closeOverlay(props().overlay); } catch {}
   }
 
   // 工作区路径：Windows 盘符路径显示成反斜杠（远端 Linux 路径保持原样）。
@@ -3125,6 +3716,7 @@ export default class CodeEditor extends View {
     // 工作区切换同理：置位后由 60ms 快拍立刻处理，树不再先停在旧 space 的内容上。
     if ((spaces().find((s) => s.active)?.id ?? null) !== this.space) this.needRefresh = true;
     const t = theme();
+    if (this.drawerWindow && this.dragMode) return this.renderDragShell(t);
     const body = h_flex().id("ce-body").flex_1().min_h(0).items_stretch()
       .on_mouse_down("left", (_event, cx) => cx.stop_propagation())
       .child(v_flex().id("ce-tree-side").w(this.treeWidth).flex_none().min_w(160).max_w(520).min_h(0)
@@ -3190,8 +3782,18 @@ export default class CodeEditor extends View {
       .on_action("code-editor-quick-open", (_e, cx) => { if (!this.quickOpen) this.openQuick(cx); })
       .on_action("code-editor-save", (_e, cx) => { this.saveCurrent(cx); })
       .on_action("code-editor-close-tab", (_e, cx) => { this.closeTab(this.active, cx); })
+      // 根节点尺寸：on_size_change 是权威来源（布局后触发，不依赖鼠标）；
+      // mousemove 的 event.bounds 只用来补 x/y（拖页签 ghost 定位）。
+      .on_size_change((size) => {
+        if (!size) return;
+        const rb = this.rootBounds ?? { x: 0, y: 0, w: 0, h: 0 };
+        this.rootBounds = { x: rb.x, y: rb.y, w: size.width, h: size.height };
+      })
       .on_window_mouse_move((event, cx) => {
-        if (event.bounds) this.rootBounds = { x: event.bounds.x, y: event.bounds.y, w: event.bounds.width, h: event.bounds.height };
+        if (event.bounds) {
+          const rb = this.rootBounds ?? { x: 0, y: 0, w: 0, h: 0 };
+          this.rootBounds = { x: event.bounds.x, y: event.bounds.y, w: rb.w, h: rb.h };
+        }
         this.onWindowMove(event, cx);
       })
       .on_window_mouse_up("left", (_event, cx) => this.onWindowUp(cx));
@@ -3203,6 +3805,8 @@ export default class CodeEditor extends View {
     const overlays = [
       ...(this.tabDrag?.active ? [this.renderDragGhost(t)] : []),
       ...(this.quickOpen ? [this.renderQuick(cx, t)] : []),
+      // 抽屉窗口：四边/四角手柄（mousedown 立即转拖动外壳，窗口本身跟手变）。
+      ...(this.drawerWindow ? this.renderDrawerGrips(t) : []),
     ];
     // 第二层背景只包内容；浮层仍是绝对定位，参照根节点。
     // 叠两层主题背景：终端卡片里主题背景也出现两次（终端默认背景 + 程序内容层各一层），
