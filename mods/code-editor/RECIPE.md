@@ -20,6 +20,8 @@
 
 **验证陷阱**：`GetClientRect`/`GetWindowRect` 量到的是 Herdr **主窗口**，不是应用内浮层。浮层尺寸只能用截图（`herdr-app shot`）或行为验证；本仓库曾经据此误判“浮窗尺寸不可配”并撤销了可用功能。
 
+**页签 ↔ 文件树联动（autoReveal，参考 VS Code）**：活动文件变化后在树里展开父目录、滚动到该行并短暂高亮（`revealActive` → `revealPath`）。触发点：点击/切换页签（`selectTab`，含跨分栏点到另一分栏当前页签）、`Ctrl+Tab`（`cycleTab`）、关页签后新的活动页签（`closeTab`/`closeOthersInGroup`/`closeManyInGroup`，活动文件没变则不触发）、快速打开（`openFile` 默认触发，`chooseQuick` 不再单独 reveal）、终端跳转（`pollRequest`）、系统文件对话框打开的根内文件。**从文件树自己打开的传 `{ reveal: false }`**（树行点击 `onOpenFile`、树菜单「打开预览」「在侧边打开」）——行本来就在眼前，重复定位只会让刚点的行闪高亮；VS Code 同样只在活动文件被别处改变时定位。**侧栏收起时不展开**：`treeVisible()` 看布局里 `panel` 列是否隐藏（抽屉窗口恒为可见）；收起期间点不了页签，意义在于「收起→展开」的跳变要补一次定位——`syncPanel` 只记 `panelRevealPending` 标记、由 400ms 定时器（持 cx）消费，**不能直接在 syncPanel 里 reveal**：render 也调用 syncPanel（无 cx），它会抢先消费跳变，定时器就再也看不到（实测踩过）。切工作区不补（保留各工作区的树滚动位置）。绝对路径（工作区外打开的页签）没有可定位的行，跳过。连续切换时 `revealSeq` 只让最后一次定位生效，慢的目录读取回来不会把高亮/滚动拉回旧文件；未列出的父目录经 `io.listDir` 现列（home 外走 PowerShell，深路径会慢一拍）。
+
 **查看大图**：点**图片本身**用 `openOverlay({ mod: "code-editor", kind: "dialog", width: 0.85, height: 0.8, props: { viewer: "image", image, rel } })` 再开一个本 mod 实例；该实例的 `init` 见到 `props().viewer === "image"` 就立即返回，只渲染 `renderImageViewer`，不初始化树、watch、轮询和持久化，避免与侧栏实例争用。Esc 与点外部由 Herdr 的 dialog 关闭，✕ 用 `closeOverlay(props().overlay)`。
 
 预览右键：`on_mouse_down("right")` 与左键共用同一 `inRect` 判定，命中后 `stop_propagation`（否则会冒泡到文件树/上层右键菜单）再调 `io.copyImage`，结果走 `notify` toast。大图窗口的右键走同一套复制逻辑。

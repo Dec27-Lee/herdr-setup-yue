@@ -360,6 +360,9 @@ export default class CodeEditor extends View {
     // panel 是上次看到的布局状态（space、观察值、待落地的还原）。
     this.panelMem = this.loadPanelMem();
     this.panel = { space: null, seen: null, pending: null };
+    // 侧栏可见性的上一拍观察值：closed→open 的跳变用来补一次 autoReveal（首拍 null 不触发）。
+    this.panelSeenVisible = null;
+    this.panelRevealPending = false;
     // 抽屉窗口里点「全屏」时由窗口副本记录展开宽度（它才是当时读到 panel px 的实例），
     // 常驻实例退出全屏时要用它还原，否则会退回默认宽度。
     try {
@@ -422,7 +425,12 @@ export default class CodeEditor extends View {
       this.pollDrawer(cx);
       if (this.drawerSleep) return;
       this.refreshIfDue(cx);
-      this.syncPanel();
+      this.syncPanel(cx);
+      // syncPanel 只记标记（render 调用没有 cx），在这里统一补一次定位。
+      if (this.panelRevealPending) {
+        this.panelRevealPending = false;
+        this.revealActive(cx);
+      }
       this.pollRequest(cx); this.pollSelfTest(cx); this.pollLinkTest(cx); this.pollLoadWatchdog(cx);
       this.pollReveal(cx);
     });
@@ -1143,7 +1151,7 @@ export default class CodeEditor extends View {
 
   // 侧栏状态按 space 记忆：收起（closed）/ 展开（open）/ 全屏（full，终端区 main 隐藏）。
   // panel 隐藏时这个 View 不渲染，但定时器仍在跑，所以 timer 和 render 都调用这里。
-  syncPanel() {
+  syncPanel(cx = null) {
     // overlay 里打开的副本不拥有布局里的侧栏。
     if (props()?.overlay) return;
     // 当前工作区记忆为「悬浮」：侧栏显隐交给抽屉窗口（pollDrawerSpace 负责开关），
@@ -1158,6 +1166,11 @@ export default class CodeEditor extends View {
     const main = findLayoutNode(tree, "main");
     const space = spaces().find((s) => s.active)?.id ?? null;
     const visible = node.hidden !== true;
+    // 侧栏从收起到重新展开时补一次 autoReveal（VS Code：资源管理器重新出现时定位到活动文件）。
+    // 只在同一工作区内补：切工作区时保留各自的树滚动位置。首拍不触发（null 不算“曾经收起”）。
+    const wasVisible = this.panelSeenVisible;
+    this.panelSeenVisible = visible;
+    const prevSpace = this.panel?.space ?? null;
     const full = visible && main?.hidden === true;
     const cur = !visible ? "closed" : full ? "full" : "open";
     // 全屏时 panel 被改成 weight 1，展开宽度要单独记住，退出全屏/收起时靠它还原。
@@ -1174,6 +1187,11 @@ export default class CodeEditor extends View {
     // 终端区与侧栏同时隐藏 = 工作区整片空白（全屏时点顶部「文件」按钮收起侧栏，
     // 或上次异常退出留下的状态都会到这一步）。侧栏既然收起了，终端区就不该继续隐藏。
     else if (!visible && main?.hidden === true) this.leaveMaximize(tree);
+    // 侧栏从收起到重新展开时补一次 autoReveal（VS Code：资源管理器重新出现时定位到活动文件）。
+    // 这里只记标记：render 也会调用本函数（没有 cx），由 400ms 定时器统一消费——
+    // 否则跳变会先被 render 的调用改掉 seen，持 cx 的定时器就再也看不到它。
+    // 只在同一工作区内补：切工作区时保留各自的树滚动位置。
+    if (wasVisible === false && visible && prevSpace === space && !step.action) this.panelRevealPending = true;
     this.panel = { space: step.space, seen: step.seen, pending: step.pending };
   }
 
@@ -1614,19 +1632,27 @@ export default class CodeEditor extends View {
   }
 
   // 点页签：先切 active group，再切页签；点当前页签只是把焦点交回该分栏编辑器。
+  // 活动文件变化后在文件树里定位（VS Code 的 autoReveal）：点同一个分栏的当前页签不算变化；
+  // 跨分栏点到另一个分栏的当前页签算活动文件切换，也定位一次。
   selectTab(g, index, cx) {
+    const switchingGroup = this.activeGroup !== g.id;
     this.setActiveGroup(g.id, cx);
     if (index === g.active && g.editor) {
       this.focusGroupEditor(g);
+      if (switchingGroup) this.revealActive(cx);
       cx.notify();
       return;
     }
     this.activateInGroup(g, index, cx);
+    this.revealActive(cx);
   }
 
-  async openFile(rel, line, column, cx) {
+  // opts.reveal === false：从文件树自己打开的（树行 / 树菜单）不触发 autoReveal——
+  // 行本来就可见，定位只会让刚点的行闪一下高亮（VS Code 也是只在活动文件被别处改变时定位）。
+  async openFile(rel, line, column, cx, opts = null) {
     const path = toPosix(rel ?? "");
     if (!path) return;
+    const reveal = opts?.reveal !== false;
     if (this.find?.open) this.closeFind(cx, false);
     const existing = this.findTab(path);
     if (existing) {
@@ -1639,6 +1665,7 @@ export default class CodeEditor extends View {
       // 点的就是当前页签时 activateInGroup 会直接返回；这里补一次焦点，
       // 让点了文件树里的当前文件之后快捷键依然生效。
       else this.focusGroupEditor(existing.g);
+      if (reveal) this.revealActive(cx);
       return;
     }
     const root = this.rootFor(path);
@@ -1655,6 +1682,7 @@ export default class CodeEditor extends View {
       this.activateInGroup(duplicate.g, duplicate.index, cx);
       if (line != null) this.locate(line, column, duplicate.g);
       else this.focusGroupEditor(duplicate.g);
+      if (reveal) this.revealActive(cx);
       return;
     }
     const g = this.activeGroupObj();
@@ -1665,6 +1693,7 @@ export default class CodeEditor extends View {
     this.persistState();
     if (line != null) this.locate(line, column, g);
     else this.focusGroupEditor(g);
+    if (reveal) this.revealActive(cx);
     cx.notify();
   }
 
@@ -1847,6 +1876,7 @@ export default class CodeEditor extends View {
     this.closeConfirm = null;
     if (this.find?.open) this.closeFind(cx, false);
     if (g.editorRel === rel) this.releaseGroupEditor(g);
+    const prevActive = g.tabs[g.active]?.path ?? null;
     g.tabs.splice(index, 1);
     this.forgetFile(rel);
     if (g.active > index) g.active -= 1;
@@ -1857,6 +1887,8 @@ export default class CodeEditor extends View {
     } else {
       if (g.active < 0) g.active = 0;
       this.activateInGroup(g, g.active, cx);
+      // 关掉当前页签后新的活动文件也定位（VS Code 行为）；活动文件没变就不动。
+      if (g.id === this.activeGroup && g.tabs[g.active]?.path !== prevActive) this.revealActive(cx);
     }
     this.pruneGroups(cx);
     this.persistState();
@@ -1880,12 +1912,14 @@ export default class CodeEditor extends View {
     this.othersConfirm = null;
     if (this.find?.open) this.closeFind(cx, false);
     if (g.editorRel !== keep.path) this.releaseGroupEditor(g);
+    const prevActive = g.tabs[g.active]?.path ?? null;
     g.tabs = [keep];
     g.active = 0;
     for (const t of removed) {
       if (!this.findTab(t.path)) this.forgetFile(t.path);
     }
     if (g.editorRel !== keep.path) this.activateInGroup(g, 0, cx);
+    if (g.id === this.activeGroup && keep.path !== prevActive) this.revealActive(cx);
     this.persistState();
     cx.notify();
   }
@@ -1925,6 +1959,7 @@ export default class CodeEditor extends View {
       g.active = kept >= 0 ? kept : Math.min(g.active, g.tabs.length - 1);
       if (g.active < 0) g.active = 0;
       if (g.editorRel !== g.tabs[g.active].path) this.activateInGroup(g, g.active, cx);
+      if (g.id === this.activeGroup && g.tabs[g.active].path !== activePath) this.revealActive(cx);
     }
     this.pruneGroups(cx);
     this.persistState();
@@ -2318,14 +2353,14 @@ export default class CodeEditor extends View {
       this.setModeInGroup(hit.g, hit.index, next, cx);
       return;
     }
-    await this.openFile(rel, null, null, cx);
+    await this.openFile(rel, null, null, cx, { reveal: false });
     const fresh = this.findTab(rel);
     if (fresh) this.setModeInGroup(fresh.g, fresh.index, "preview", cx);
   }
 
   // 树菜单「在侧边打开」：打开后把该页签拆到右侧新分栏（只有一个页签时拆不出来，菜单里置灰）。
   async openAside(rel, cx) {
-    await this.openFile(rel, null, null, cx);
+    await this.openFile(rel, null, null, cx, { reveal: false });
     const hit = this.findTab(rel);
     if (!hit || hit.g.tabs.length <= 1) return;
     this.setActiveGroup(hit.g.id, cx);
@@ -2501,10 +2536,31 @@ export default class CodeEditor extends View {
     cx.notify();
   }
 
+  // VS Code 的 autoReveal：活动文件变化后在文件树里展开父目录、滚动到该行并短暂高亮。
+  // 触发点：切换/关闭页签、Ctrl+Tab、快速打开、链接跳转、工作区外打开后回退；侧栏收起时
+  // 不展开（树不可见），重新展开时由 syncPanel 补一次。绝对路径（工作区外）没有可定位的行。
+  revealActive(cx) {
+    const rel = this.tabs[this.active]?.path;
+    if (!rel || isAbsolutePath(rel)) return;
+    if (!this.root || !this.treeVisible()) return;
+    cx.spawn(async (scx) => { await this.revealPath(rel, scx); });
+  }
+
+  // 文件树是否可见：抽屉窗口里恒为可见；常驻实例看布局里 panel 是否被隐藏。
+  treeVisible() {
+    if (props()?.overlay) return true;
+    const tree = layout();
+    const target = tree ? findLayoutBlock(tree, "code-editor") : null;
+    if (!target || !target.ancestors.includes("panel")) return false;
+    return findLayoutNode(tree, "panel")?.hidden !== true;
+  }
+
   // 展开目标路径上的文件夹，让行可见；树行随后短暂高亮。
   async revealPath(rel, cx) {
     if (!this.root) return;
     const root = this.root;
+    // 连续切页签时只让最后一次定位生效：较慢的目录读取回来时不能把高亮/滚动拉回旧文件。
+    const seq = (this.revealSeq = (this.revealSeq ?? 0) + 1);
     const parts = toPosix(rel).split("/").filter(Boolean);
     for (let i = 1; i < parts.length; i++) {
       const dir = parts.slice(0, i).join("/");
@@ -2513,17 +2569,18 @@ export default class CodeEditor extends View {
         let listed;
         try { listed = await io.listDir(root, dir, this.on); }
         catch (error) { listed = { entries: [], error: String(error?.message ?? error) }; }
-        if (this.root !== root) return;
+        if (this.root !== root || seq !== this.revealSeq) return;
         this.entries.set(dir, listed.entries ?? []);
         if (listed.error) this.error = listed.error;
       }
     }
-    if (this.root !== root) return;
+    if (this.root !== root || seq !== this.revealSeq) return;
     this.reveal = { path: rel, at: Date.now() };
     cx.notify();
     // 行直接挂在滚动区域下，按可见行下标滚动到目标。展开后的行要等这一帧布局完成
     // 才存在（ScrollHandle 用的是上一帧的子元素数量），所以延迟一帧再请求滚动。
     cx.timer.after(80, (tcx) => {
+      if (seq !== this.revealSeq) return;
       const index = rowIndex({ entries: this.entries, folders: this.folders }, rel);
       if (index >= 0) {
         try { this.treeScroll.scroll_to_item(index); } catch {}
@@ -2752,6 +2809,8 @@ export default class CodeEditor extends View {
         this.setActiveGroup(hit.g.id, cx);
         this.activateInGroup(hit.g, hit.index, cx);
         this.locate(request.line ?? null, request.column ?? null, hit.g);
+        // 终端 Ctrl+点击跳转（Go to Definition 式导航）：文件树定位到目标文件。
+        this.revealActive(cx);
       } else {
         await this.openFile(rel, request.line ?? null, request.column ?? null, cx);
       }
@@ -2893,11 +2952,9 @@ export default class CodeEditor extends View {
     const path = this.quickResults[this.quickIndex];
     this.closeQuick(cx);
     if (!path) return;
-    // 打开后在文件树里展开上级文件夹并定位高亮（VS Code 的 auto reveal），
-    // 搜索结果不只在弹窗里可见，侧栏也能看到文件的位置。
+    // 打开后在文件树里展开父目录并定位（VS Code 的 autoReveal），由 openFile 统一处理。
     cx.spawn(async (scx) => {
       await this.openFile(path, null, null, scx);
-      await this.revealPath(path, scx);
     });
   }
 
@@ -3153,7 +3210,10 @@ export default class CodeEditor extends View {
   cycleTab(delta, cx) {
     if (!this.tabs.length) return;
     const next = (this.active + delta + this.tabs.length) % this.tabs.length;
+    if (next === this.active) return;
     this.activate(next, cx);
+    // 键盘切页签同样定位（Ctrl+Tab 循环）。
+    this.revealActive(cx);
   }
 
   // Ctrl+F / Ctrl+H：指针或焦点在文件树里 → 文件搜索（快速打开）；在文件区里 → 文件内查找/替换。
@@ -3743,7 +3803,8 @@ export default class CodeEditor extends View {
           onToggleFolder: (path, ecx) => { this.treeSelected = path; this.toggleFolder(path, ecx); },
           onOpenFile: (path, ecx) => {
             this.treeSelected = path;
-            ecx.spawn(async (scx) => { await this.openFile(path, null, null, scx); });
+            // 从文件树打开不触发 autoReveal（行本来就在眼前，别闪高亮）。
+            ecx.spawn(async (scx) => { await this.openFile(path, null, null, scx, { reveal: false }); });
           },
           onContextMenu: (path, entry, event, ecx) => this.openTreeMenu(path, entry, event, ecx),
         })))
